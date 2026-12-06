@@ -8,7 +8,7 @@ This builder uses the precompiled kernel from the [linux-MSM8916](https://github
 
 ## Build Instructions
 ### Build locally
-This has been tested to work on **Ubuntu 22.04**
+This has been tested to work on **Ubuntu 22.04** and on the GitHub Actions `ubuntu-latest` (**Ubuntu 26.04**) runner
 - clone
   ```shell
   git clone --recurse-submodules https://github.com/mrrdmr/OpenStick-Builder.git
