@@ -3,8 +3,15 @@
 CHROOT=${CHROOT=$(pwd)/rootfs}
 SRCDIR=$(pwd)/src
 
+# QEMU user mode: the static emulator is copied into the chroot when the distribution
+# provides it, otherwise the arm64 binaries run through the binfmt_misc handler (see debootstrap.sh)
+QEMU=
+if [ -x ${CHROOT}/usr/bin/qemu-aarch64-static ]; then
+    QEMU=qemu-aarch64-static
+fi
+
 # install gt dependencies
-chroot ${CHROOT} qemu-aarch64-static /bin/sh \
+chroot ${CHROOT} ${QEMU} /bin/sh \
     -c " apt update; apt install libconfig-dev -y"
 
 # build and install gt

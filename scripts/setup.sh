@@ -17,7 +17,6 @@ apt install -qqy --no-install-recommends \
     dnsmasq-base \
     hostapd \
     iptables \
-    libconfig9 \
     locales \
     modemmanager \
     netcat-traditional \
@@ -31,6 +30,9 @@ apt install -qqy --no-install-recommends \
     tzdata \
     wireguard-tools \
     wpasupplicant
+# runtime library of libconfig (used by gt), the package name differs between releases
+apt install -qqy --no-install-recommends libconfig11 \
+    || apt install -qqy --no-install-recommends libconfig9
 apt clean
 rm -rf /var/lib/apt/lists/*
 

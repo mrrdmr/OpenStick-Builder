@@ -16,9 +16,22 @@ rm -rf ${CHROOT}
 debootstrap --foreign --arch arm64 \
     --keyring /usr/share/keyrings/debian-archive-keyring.gpg ${RELEASE} ${CHROOT}
 
-cp $(which qemu-aarch64-static) ${CHROOT}/usr/bin
+# QEMU user mode for the foreign arm64 chroot: copy the static emulator when the
+# distribution provides it, otherwise (e.g. Ubuntu >= 25.10 ships only a static-PIE
+# qemu-user registered through binfmt_misc) rely on the kernel binfmt_misc handler
+QEMU=
+if QEMU_STATIC=$(command -v qemu-aarch64-static); then
+    cp ${QEMU_STATIC} ${CHROOT}/usr/bin
+    QEMU=qemu-aarch64-static
+else
+    systemd-binfmt 2>/dev/null || true
+    if [ ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
+        echo "qemu-aarch64-static not found and no binfmt_misc handler for arm64 - install qemu-user-static or qemu-user-binfmt"
+        exit 1
+    fi
+fi
 
-chroot ${CHROOT} qemu-aarch64-static /bin/bash /debootstrap/debootstrap --second-stage
+chroot ${CHROOT} ${QEMU} /bin/bash /debootstrap/debootstrap --second-stage
 
 cat << EOF > ${CHROOT}/etc/apt/sources.list
 deb http://deb.debian.org/debian ${RELEASE} main contrib non-free-firmware
@@ -33,7 +46,7 @@ mount -o bind /dev/pts/ ${CHROOT}/dev/pts/
 mount -o bind /run ${CHROOT}/run/
 
 cp scripts/setup.sh ${CHROOT}
-chroot ${CHROOT} qemu-aarch64-static /bin/sh -c /setup.sh
+chroot ${CHROOT} ${QEMU} /bin/sh -c /setup.sh
 
 # cleanup
 for a in proc sys dev/pts dev run; do
