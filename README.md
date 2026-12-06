@@ -1,7 +1,7 @@
 # OpenStick Image Builder
 Image builder for MSM8916 based 4G modem dongles
 
-This builder uses the precompiled [kernel](https://pkgs.postmarketos.org/package/v24.06/postmarketos/aarch64/linux-postmarketos-qcom-msm8916) provided by [postmarketOS](https://postmarketos.org/) for Qualcomm MSM8916 devices.
+This builder uses the precompiled kernel from the [linux-MSM8916](https://github.com/mrrdmr/linux-MSM8916/releases) releases for Qualcomm MSM8916 devices. The latest release is installed automatically, set `KERNEL_VERSION` in `scripts/debootstrap.sh` (e.g. `7.3.8-r0`) to pin a specific one.
 
 > [!NOTE]
 > This branch generates a `debian` image, use the [alpine branch](https://github.com/kinsamanka/OpenStick-Builder/tree/alpine) for an `alpine` image.
@@ -11,7 +11,7 @@ This builder uses the precompiled [kernel](https://pkgs.postmarketos.org/package
 This has been tested to work on **Ubuntu 22.04**
 - clone
   ```shell
-  git clone --recurse-submodules https://github.com/kinsamanka/OpenStick-Builder.git
+  git clone --recurse-submodules https://github.com/mrrdmr/OpenStick-Builder.git
   cd OpenStick-Builder/
   ```
 #### Quick
@@ -28,6 +28,7 @@ This has been tested to work on **Ubuntu 22.04**
 - build hyp and lk2nd
 
   these custom bootloader allows basic support for `extlinux.conf` file, similar to u-boot and depthcharge.
+  It is built for the default board (**UFI001C**), other boards need the matching `LK2ND_COMPATIBLE` (see the script).
   ```shell
   sudo scripts/build_hyp_aboot.sh
   ```
@@ -128,6 +129,16 @@ Edit [`scripts/setup.sh`](scripts/setup.sh) to add/remove packages. Note that th
   ```
 
 ## Post-Install
+- USB gadget: the default scheme is [`ncm-acm.scheme`](configs/templates/ncm-acm.scheme) (loaded by `usb-gadget.service`)
+  - `usb0`: NCM network interface, shared by NetworkManager (192.168.5.1)
+  - `ttyGS0`: CDC ACM serial console (115200 baud) with root auto-login
+  - the other schemes from `configs/templates` are installed to `/etc/gt/templates`; to switch on the device
+    ```shell
+    gt rm -rf ncm-acm
+    gt load rndis-os-desc.scheme rndis
+    ```
+    and edit `/etc/systemd/system/usb-gadget.service` to keep the change after a reboot
+
 - Network configuration
   
   | wlan0 | |
@@ -146,17 +157,19 @@ Edit [`scripts/setup.sh`](scripts/setup.sh) to add/remove packages. Note that th
   | ----- | ---- |
   | username | user |
   | password | 1 |
- 
-- If your device is not based on **UZ801**, modify `/boot/extlinux/extlinux.conf` to use the correct devicetree
+
+- The image is built for **UFI001C** (`thwc,ufi001c`) by default. If your device is based on another board, modify `/boot/extlinux/extlinux.conf` to use the correct devicetree
   ```shell
-  sed -i 's/yiming-uz801v3/<BOARD>/' /boot/extlinux/extlinux.conf
+  sed -i 's/thwc-ufi001c/<BOARD>/' /boot/extlinux/extlinux.conf
   ```
 
   where `<BOARD>` is
+     - `yiming-uz801v3` for **UZ801 v3** boards
      - `thwc-uf896` for **UF896** boards
-     - `thwc-ufi001c` for **UFIxxx** boards
      - `jz01-45-v33` for **JZxxx** boards
      - `fy-mf800` for **MF800** boards
+
+  Board specific bootloader features (e.g. the recovery button) require an `aboot.mbn` built with the matching `LK2ND_COMPATIBLE` in `scripts/build_hyp_aboot.sh`.
 
 - To maximize the `rootfs` partition
   ```shell
@@ -165,8 +178,9 @@ Edit [`scripts/setup.sh`](scripts/setup.sh) to add/remove packages. Note that th
 
 - To update the kernel of the `debian` image
   ```shell
-  wget -O - http://mirror.postmarketos.org/postmarketos/<branch>/aarch64/linux-postmarketos-qcom-msm8916-<version>.apk \
+  wget -O - https://github.com/mrrdmr/linux-MSM8916/releases/download/<tag>/linux-postmarketos-qcom-msm8916-<version>.apk \
           | tar xkzf - -C / --exclude=.PKGINFO --exclude=.SIGN* 2>/dev/null
   ```
 
-  Specify the correct `<branch>` and `<version>` values.
+  `<tag>` is the release tag and `<version>` the package version, e.g. `v7.3.8-r0` and `7.3.8-r0`.
+  Check the [releases](https://github.com/mrrdmr/linux-MSM8916/releases) page for the latest one.

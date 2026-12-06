@@ -1,0 +1,82 @@
+# NCM (CDC Network Control Model) + ACM (serial port) composite gadget
+#
+# Default USB gadget scheme of the OpenStick image:
+#   usb0   - network interface (cdc_ncm), configured through NetworkManager (configs/usb.nmconnection)
+#   ttyGS0 - serial console (CDC ACM), root auto-login via serial-getty@ttyGS0
+
+attrs:
+{
+    bcdUSB = 0x200;
+    bDeviceClass = 0x0;
+    bDeviceSubClass = 0x0;
+    bDeviceProtocol = 0x0;
+    bMaxPacketSize0 = 0x40;
+    idVendor = 0x1D6B;
+    idProduct = 0x104;
+    bcdDevice = 0x1;
+};
+
+os_descs:
+{
+    use = 0;
+    qw_sign = "";
+    b_vendor_code = 0x0;
+};
+
+strings = (
+    {
+        lang = 0x409;
+        manufacturer = "OpenStick";
+        product = "MSM8916 NCM+Serial";
+        serialnumber = "0123456789";
+    } );
+
+functions:
+{
+    ncm_usb0:
+    {
+        instance = "usb0";
+        type = "ncm";
+        attrs:
+        {
+            dev_addr = "8a:b1:27:16:8e:a7";
+            host_addr = "2a:85:da:41:eb:f9";
+            qmult = 5;
+        };
+        os_descs = ( );
+    };
+    acm_serial:
+    {
+        instance = "serial";
+        type = "acm";
+        attrs:
+        {
+        };
+        os_descs = ( );
+    };
+};
+
+configs = (
+    {
+        id = 1;
+        name = "ncm-acm";
+        attrs:
+        {
+            bmAttributes = 0x80;
+            bMaxPower = 0x2;
+        };
+        strings = (
+            {
+                lang = 0x409;
+                configuration = "NCM+ACM Serial";
+            } );
+        functions = (
+            {
+                name = "ncm.usb0";
+                function = "ncm_usb0";
+            },
+            {
+                name = "acm.gs0";
+                function = "acm_serial";
+            } );
+    } );

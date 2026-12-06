@@ -4,6 +4,13 @@ CHROOT=${CHROOT=$(pwd)/rootfs}
 RELEASE=${RELEASE=stable}
 HOST_NAME=${HOST_NAME=openstick-debian}
 
+# Kernel: latest release of https://github.com/mrrdmr/linux-MSM8916
+# Set KERNEL_VERSION (e.g. 7.3.8-r0) to pin a specific release instead of using the latest one
+KERNEL_REPO=${KERNEL_REPO:-mrrdmr/linux-MSM8916}
+KERNEL_URL_BASE=${KERNEL_URL_BASE:-https://github.com/${KERNEL_REPO}/releases/download}
+KERNEL_VERSION=${KERNEL_VERSION:-}
+KERNEL_FALLBACK_VERSION=${KERNEL_FALLBACK_VERSION:-7.3.8-r0}
+
 rm -rf ${CHROOT}
 
 debootstrap --foreign --arch arm64 \
@@ -55,7 +62,17 @@ SUBSYSTEM=="net", ACTION=="add|change|move", ENV{DEVTYPE}=="gadget", ENV{NM_UNMA
 EOF
 
 # install kernel
-wget -O - http://mirror.postmarketos.org/postmarketos/v24.06/aarch64/linux-postmarketos-qcom-msm8916-6.6-r5.apk \
+if [ -z "${KERNEL_VERSION}" ]; then
+    KERNEL_VERSION=$(wget -qO - "https://api.github.com/repos/${KERNEL_REPO}/releases/latest" \
+        | grep -o '"tag_name": *"[^"]*"' | head -n 1 | cut -d '"' -f 4 | sed 's/^v//')
+fi
+if [ -z "${KERNEL_VERSION}" ]; then
+    echo "Could not determine the latest kernel release, falling back to ${KERNEL_FALLBACK_VERSION}"
+    KERNEL_VERSION=${KERNEL_FALLBACK_VERSION}
+fi
+
+echo "Installing kernel ${KERNEL_VERSION}"
+wget -O - "${KERNEL_URL_BASE}/v${KERNEL_VERSION}/linux-postmarketos-qcom-msm8916-${KERNEL_VERSION}.apk" \
     | tar xkzf - -C ${CHROOT} --exclude=.PKGINFO --exclude=.SIGN* 2>/dev/null
 
 mkdir -p ${CHROOT}/boot/extlinux

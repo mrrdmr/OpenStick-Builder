@@ -1,13 +1,14 @@
 [Unit]
-Description=Load USB gadget scheme
+Description=Load USB gadget scheme (NCM + CDC ACM serial)
 Requires=sys-kernel-config.mount
 After=sys-kernel-config.mount
 
 [Service]
 ExecStartPre=/usr/sbin/modprobe libcomposite
-ExecStart=/usr/bin/gt load rndis-os-desc.scheme rndis
+ExecStartPre=/usr/sbin/modprobe usb_f_ncm usb_f_acm
+ExecStart=/usr/bin/gt load ncm-acm.scheme ncm-acm
 RemainAfterExit=yes
-ExecStop=/usr/bin/gt rm -rf rndis
+ExecStop=/usr/bin/gt rm -rf ncm-acm
 Type=simple
 
 [Install]

@@ -26,8 +26,11 @@ make -C build DESTDIR=$(pwd)/dist CFLAGS="--sysroot=${CHROOT}" install
 make -C build CFLAGS="--sysroot=${CHROOT}" install
 
 rm -rf build/*
+# gt declares cmake_minimum_required(VERSION 2.8); CMake >= 4 refuses such projects unless the
+# policy version minimum is set explicitly (older CMake versions simply ignore this variable)
 PKG_CONFIG_PATH=${CHROOT}/usr/lib/pkgconfig:${CHROOT}/usr/lib/aarch64-linux-gnu/pkgconfig \
-    cmake -DCMAKE_INSTALL_PREFIX=/usr \
+    cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+        -DCMAKE_INSTALL_PREFIX=/usr \
         -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
         -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
         -DCMAKE_C_FLAGS=-I$(pwd)/dist/usr/include \
