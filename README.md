@@ -1,7 +1,7 @@
 # OpenStick Image Builder
 Image builder for MSM8916 based 4G modem dongles
 
-This builder uses the precompiled kernel from the [linux-MSM8916](https://github.com/mrrdmr/linux-MSM8916/releases) releases for Qualcomm MSM8916 devices. The latest release is installed automatically, set `KERNEL_VERSION` in `scripts/debootstrap.sh` (e.g. `7.3.8-r0`) to pin a specific one.
+This builder uses the precompiled kernel, modules and device trees from the `linux-image` **deb** package of the [linux-MSM8916](https://github.com/mrrdmr/linux-MSM8916/releases) releases for Qualcomm MSM8916 devices. The newest release that ships a kernel deb is installed automatically; set `KERNEL_TAG` in `scripts/debootstrap.sh` (e.g. `0.02`) to pin a specific release.
 
 > [!NOTE]
 > This branch generates a `debian` image, use the [alpine branch](https://github.com/kinsamanka/OpenStick-Builder/tree/alpine) for an `alpine` image.
@@ -163,11 +163,15 @@ Edit [`scripts/setup.sh`](scripts/setup.sh) to add/remove packages. Note that th
   sed -i 's/thwc-ufi001c/<BOARD>/' /boot/extlinux/extlinux.conf
   ```
 
-  where `<BOARD>` is
+  where `<BOARD>` is (the kernel deb ships its dtbs under `/dtbs/<kernel-version>/qcom/`)
      - `yiming-uz801v3` for **UZ801 v3** boards
      - `thwc-uf896` for **UF896** boards
-     - `jz01-45-v33` for **JZxxx** boards
-     - `fy-mf800` for **MF800** boards
+     - `generic-ufi001b` for **UFI001B** boards
+     - `generic-uf02` for **UF02** boards
+     - `generic-hmuf02v5` for **HMUF02-V05** boards
+     - `generic-mf800b` for **MF800** boards
+     - `jz01-45-v33` (from this repo's `dtbs/`) for **JZxxx** boards
+     - `fy-mf800` (from this repo's `dtbs/`) for older **MF800** boards
 
   Board specific bootloader features (e.g. the recovery button) require an `aboot.mbn` built with the matching `LK2ND_COMPATIBLE` in `scripts/build_hyp_aboot.sh`.
 
@@ -176,11 +180,13 @@ Edit [`scripts/setup.sh`](scripts/setup.sh) to add/remove packages. Note that th
   resize2fs /dev/disk/by-partlabel/rootfs
   ```
 
-- To update the kernel of the `debian` image
+- To update the kernel of the `debian` image, install the deb from the [releases](https://github.com/mrrdmr/linux-MSM8916/releases) page
   ```shell
-  wget -O - https://github.com/mrrdmr/linux-MSM8916/releases/download/<tag>/linux-postmarketos-qcom-msm8916-<version>.apk \
-          | tar xkzf - -C / --exclude=.PKGINFO --exclude=.SIGN* 2>/dev/null
+  wget https://github.com/mrrdmr/linux-MSM8916/releases/download/<tag>/linux-image-<version>-msm8916_<debversion>_arm64.deb
+  sudo dpkg -i linux-image-<version>-msm8916_<debversion>_arm64.deb
   ```
 
-  `<tag>` is the release tag and `<version>` the package version, e.g. `v7.3.8-r0` and `7.3.8-r0`.
-  Check the [releases](https://github.com/mrrdmr/linux-MSM8916/releases) page for the latest one.
+  `<tag>` is the release tag and `<version>` the kernel version, e.g. `0.02` and `7.3.8`.
+  The package installs `/boot/vmlinuz`, picks the devicetree matching the running board from
+  `/proc/device-tree/compatible`, rewrites `/boot/extlinux/extlinux.conf` and runs `depmod`.
+  The previous kernel stays available as `/boot/vmlinuz-<old-version>` for rollback.
