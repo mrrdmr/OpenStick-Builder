@@ -27,3 +27,7 @@ umount mnt
 # create sparse android images 
 img2simg rootfs.raw files/rootfs.bin
 img2simg boot.raw files/boot.bin
+
+# create the full emmc image used by edl and openstick-installer
+# (not files/gpt_both0.bin, that one is only for 'fastboot flash partition')
+sh -e scripts/build_full_emmc.sh

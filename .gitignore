@@ -7,4 +7,5 @@ build
 dist
 files
 mnt
+out
 rootfs
