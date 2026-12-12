@@ -28,62 +28,80 @@ umount mnt
 img2simg rootfs.raw files/rootfs.bin
 img2simg boot.raw files/boot.bin
 
-# create full_emmc.bin from gpt_both0.bin and firmware/boot/rootfs images
+# create full_emmc.bin from gpt_both0.bin without Python
 if [ -f "firmware/gpt_both0.bin" ]; then
-    python3 -c '
-import struct
-from pathlib import Path
+    GPT_FILE="firmware/gpt_both0.bin"
+    FULL_IMG="files/full_emmc.bin"
 
-gpt_both = Path("firmware/gpt_both0.bin").read_bytes()
-assert len(gpt_both) >= 34 * 512, "gpt_both0.bin is smaller than primary GPT (34 sectors)"
-assert gpt_both[512:520] == b"EFI PART", "Invalid GPT signature in gpt_both0.bin"
+    # Проверяем подпись "EFI PART" (hex: 45 46 49 20 50 41 52 54) на смещении 512 байт
+    SIG=$(dd if="$GPT_FILE" bs=1 skip=512 count=8 2>/dev/null | od -An -tx1 | tr -d ' \n')
+    if [ "$SIG" != "4546492050415254" ]; then
+        echo "Invalid GPT signature in $GPT_FILE" >&2
+        exit 1
+    fi
 
-backup_lba = struct.unpack_from("<Q", gpt_both, 512 + 32)[0]
-total_sectors = backup_lba + 1
-total_bytes = total_sectors * 512
-part_lba, num_entries, entry_size = struct.unpack_from("<QII", gpt_both, 512 + 72)
+    # Читаем little-endian uint64 backup_lba со смещения 544 (512 + 32)
+    BACKUP_LBA=$(dd if="$GPT_FILE" bs=1 skip=544 count=8 2>/dev/null | od -An -tu8 | tr -d ' \n')
+    TOTAL_SECTORS=$((BACKUP_LBA + 1))
+    TOTAL_BYTES=$((TOTAL_SECTORS * 512))
 
-sources = {
-    "sbl1": Path("firmware/sbl1.mbn"),
-    "rpm": Path("firmware/rpm.mbn"),
-    "tz": Path("firmware/tz.mbn"),
-    "hyp": Path("files/hyp.mbn"),
-    "aboot": Path("files/aboot.mbn"),
-    "boot": Path("boot.raw"),
-    "rootfs": Path("rootfs.raw"),
-}
+    rm -f "$FULL_IMG"
+    truncate -s "$TOTAL_BYTES" "$FULL_IMG"
 
-out_path = Path("files/full_emmc.bin")
-with open(out_path, "wb") as f:
-    f.seek(total_bytes - 1)
-    f.write(b"\x00")
+    # Primary GPT (34 сектора) и Backup GPT (33 сектора в конце образа)
+    dd if="$GPT_FILE" of="$FULL_IMG" bs=512 count=34 conv=notrunc status=none
+    if [ "$(wc -c < "$GPT_FILE")" -ge $((67 * 512)) ]; then
+        BACKUP_START=$((TOTAL_SECTORS - 33))
+        dd if="$GPT_FILE" of="$FULL_IMG" bs=512 skip=34 seek="$BACKUP_START" count=33 conv=notrunc status=none
+    fi
 
-    # Primary GPT (LBA 0..33)
-    f.seek(0)
-    f.write(gpt_both[:34 * 512])
+    # Вспомогательная функция: читает start_lba и end_lba (по 8 байт little-endian)
+    # из записи GPT на смещении ENTRY_OFFSET и пишет файл в этот слот
+    write_gpt_slot() {
+        PART_NAME="$1"
+        SRC_FILE="$2"
+        ENTRY_OFFSET="$3"
 
-    # Backup GPT (last 33 sectors)
-    if len(gpt_both) >= 67 * 512:
-        f.seek((total_sectors - 33) * 512)
-        f.write(gpt_both[34 * 512 : 67 * 512])
+        [ -f "$SRC_FILE" ] || return 0
 
-    entries = gpt_both[part_lba * 512 : part_lba * 512 + num_entries * entry_size]
-    for i in range(num_entries):
-        e = entries[i * entry_size : (i + 1) * entry_size]
-        if e[:16] == b"\x00" * 16:
-            continue
-        start_lba, end_lba = struct.unpack_from("<QQ", e, 32)
-        name = e[56:128].decode("utf-16le", errors="ignore").split("\x00")[0].strip()
+        START_LBA=$(dd if="$GPT_FILE" bs=1 skip="$((ENTRY_OFFSET + 32))" count=8 2>/dev/null | od -An -tu8 | tr -d ' \n')
+        END_LBA=$(dd if="$GPT_FILE" bs=1 skip="$((ENTRY_OFFSET + 40))" count=8 2>/dev/null | od -An -tu8 | tr -d ' \n')
 
-        src_file = sources.get(name)
-        if src_file and src_file.exists():
-            data = src_file.read_bytes()
-            slot_bytes = (end_lba - start_lba + 1) * 512
-            assert len(data) <= slot_bytes, f"{name}: size {len(data)} exceeds slot {slot_bytes}"
-            f.seek(start_lba * 512)
-            f.write(data)
-            print(f"[+] Wrote {name} -> LBA {start_lba} ({len(data)} / {slot_bytes} bytes)")
+        SLOT_SECTORS=$((END_LBA - START_LBA + 1))
+        SLOT_BYTES=$((SLOT_SECTORS * 512))
+        SRC_BYTES=$(wc -c < "$SRC_FILE")
 
-print(f"[+] Created {out_path} ({total_bytes} bytes)")
-'
+        if [ "$SRC_BYTES" -gt "$SLOT_BYTES" ]; then
+            echo "$PART_NAME: size $SRC_BYTES exceeds slot $SLOT_BYTES" >&2
+            exit 1
+        fi
+
+        dd if="$SRC_FILE" of="$FULL_IMG" bs=512 seek="$START_LBA" conv=notrunc status=none
+        echo "[+] Wrote $PART_NAME -> LBA $START_LBA ($SRC_BYTES / $SLOT_BYTES bytes)"
+    }
+
+    # Парсим массив записей GPT (обычно со смещения 1024 = LBA 2, 128 записей по 128 байт)
+    PART_LBA=$(dd if="$GPT_FILE" bs=1 skip=584 count=8 2>/dev/null | od -An -tu8 | tr -d ' \n')
+    NUM_ENTRIES=$(dd if="$GPT_FILE" bs=1 skip=592 count=4 2>/dev/null | od -An -tu4 | tr -d ' \n')
+    ENTRY_SIZE=$(dd if="$GPT_FILE" bs=1 skip=596 count=4 2>/dev/null | od -An -tu4 | tr -d ' \n')
+    TABLE_OFFSET=$((PART_LBA * 512))
+
+    idx=0
+    while [ "$idx" -lt "$NUM_ENTRIES" ]; do
+        OFF=$((TABLE_OFFSET + idx * ENTRY_SIZE))
+        # Имя раздела в UTF-16LE лежит по смещению +56 (72 байта)
+        NAME=$(dd if="$GPT_FILE" bs=1 skip="$((OFF + 56))" count=72 2>/dev/null | iconv -f UTF-16LE -t UTF-8 2>/dev/null | tr -d '\0' | xargs)
+        case "$NAME" in
+            sbl1)   write_gpt_slot "sbl1"   "firmware/sbl1.mbn" "$OFF" ;;
+            rpm)    write_gpt_slot "rpm"    "firmware/rpm.mbn"  "$OFF" ;;
+            tz)     write_gpt_slot "tz"     "firmware/tz.mbn"   "$OFF" ;;
+            hyp)    write_gpt_slot "hyp"    "files/hyp.mbn"     "$OFF" ;;
+            aboot)  write_gpt_slot "aboot"  "files/aboot.mbn"   "$OFF" ;;
+            boot)   write_gpt_slot "boot"   "boot.raw"          "$OFF" ;;
+            rootfs) write_gpt_slot "rootfs" "rootfs.raw"        "$OFF" ;;
+        esac
+        idx=$((idx + 1))
+    done
+
+    echo "[+] Created $FULL_IMG ($TOTAL_BYTES bytes)"
 fi
