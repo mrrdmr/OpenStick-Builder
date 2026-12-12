@@ -94,7 +94,14 @@ wget -qO "/tmp/${KERNEL_DEB}" "${KERNEL_DEB_URL}"
 KERNEL_VER=$(dpkg-deb -f "/tmp/${KERNEL_DEB}" Package | sed 's/^linux-image-//')
 echo "Kernel version: ${KERNEL_VER}"
 
-dpkg-deb -x "/tmp/${KERNEL_DEB}" ${CHROOT}
+# unpack outside the chroot: the package ships a ./lib/ directory entry, and extracting
+# it directly would replace the /lib -> usr/lib symlink of the merged-usr rootfs
+KERNEL_TMP=$(mktemp -d)
+dpkg-deb -x "/tmp/${KERNEL_DEB}" ${KERNEL_TMP}
+mkdir -p ${CHROOT}/boot ${CHROOT}/lib/modules
+cp -a ${KERNEL_TMP}/boot/. ${CHROOT}/boot/
+cp -a ${KERNEL_TMP}/lib/modules/. ${CHROOT}/lib/modules/
+rm -rf ${KERNEL_TMP}
 
 # lk2nd loads /vmlinuz through extlinux; keep the versioned image as well so that a
 # later 'dpkg -i' of a newer kernel package can roll back the same way it does on a device
