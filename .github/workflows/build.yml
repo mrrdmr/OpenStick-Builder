@@ -45,5 +45,5 @@ jobs:
       - name: Upload full eMMC image (openstick-installer)
         uses: actions/upload-artifact@v4
         with:
-          name: openstick-ufi001c-linux
+          name: openstick-full-emmc
           path: out/full_emmc.bin
