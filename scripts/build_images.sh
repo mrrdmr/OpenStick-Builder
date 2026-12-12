@@ -28,19 +28,17 @@ umount mnt
 img2simg rootfs.raw files/rootfs.bin
 img2simg boot.raw files/boot.bin
 
-# create full_emmc.bin from gpt_both0.bin without Python
+# create full_emmc.bin
 if [ -f "firmware/gpt_both0.bin" ]; then
     GPT_FILE="firmware/gpt_both0.bin"
     FULL_IMG="files/full_emmc.bin"
 
-    # Проверяем подпись "EFI PART" (hex: 45 46 49 20 50 41 52 54) на смещении 512 байт
     SIG=$(dd if="$GPT_FILE" bs=1 skip=512 count=8 2>/dev/null | od -An -tx1 | tr -d ' \n')
     if [ "$SIG" != "4546492050415254" ]; then
         echo "Invalid GPT signature in $GPT_FILE" >&2
         exit 1
     fi
 
-    # Читаем little-endian uint64 backup_lba со смещения 544 (512 + 32)
     BACKUP_LBA=$(dd if="$GPT_FILE" bs=1 skip=544 count=8 2>/dev/null | od -An -tu8 | tr -d ' \n')
     TOTAL_SECTORS=$((BACKUP_LBA + 1))
     TOTAL_BYTES=$((TOTAL_SECTORS * 512))
@@ -48,15 +46,13 @@ if [ -f "firmware/gpt_both0.bin" ]; then
     rm -f "$FULL_IMG"
     truncate -s "$TOTAL_BYTES" "$FULL_IMG"
 
-    # Primary GPT (34 сектора) и Backup GPT (33 сектора в конце образа)
+    # Primary GPT
     dd if="$GPT_FILE" of="$FULL_IMG" bs=512 count=34 conv=notrunc status=none
     if [ "$(wc -c < "$GPT_FILE")" -ge $((67 * 512)) ]; then
         BACKUP_START=$((TOTAL_SECTORS - 33))
         dd if="$GPT_FILE" of="$FULL_IMG" bs=512 skip=34 seek="$BACKUP_START" count=33 conv=notrunc status=none
     fi
 
-    # Вспомогательная функция: читает start_lba и end_lba (по 8 байт little-endian)
-    # из записи GPT на смещении ENTRY_OFFSET и пишет файл в этот слот
     write_gpt_slot() {
         PART_NAME="$1"
         SRC_FILE="$2"
@@ -80,7 +76,6 @@ if [ -f "firmware/gpt_both0.bin" ]; then
         echo "[+] Wrote $PART_NAME -> LBA $START_LBA ($SRC_BYTES / $SLOT_BYTES bytes)"
     }
 
-    # Парсим массив записей GPT (обычно со смещения 1024 = LBA 2, 128 записей по 128 байт)
     PART_LBA=$(dd if="$GPT_FILE" bs=1 skip=584 count=8 2>/dev/null | od -An -tu8 | tr -d ' \n')
     NUM_ENTRIES=$(dd if="$GPT_FILE" bs=1 skip=592 count=4 2>/dev/null | od -An -tu4 | tr -d ' \n')
     ENTRY_SIZE=$(dd if="$GPT_FILE" bs=1 skip=596 count=4 2>/dev/null | od -An -tu4 | tr -d ' \n')
@@ -89,7 +84,6 @@ if [ -f "firmware/gpt_both0.bin" ]; then
     idx=0
     while [ "$idx" -lt "$NUM_ENTRIES" ]; do
         OFF=$((TABLE_OFFSET + idx * ENTRY_SIZE))
-        # Имя раздела в UTF-16LE лежит по смещению +56 (72 байта)
         NAME=$(dd if="$GPT_FILE" bs=1 skip="$((OFF + 56))" count=72 2>/dev/null | iconv -f UTF-16LE -t UTF-8 2>/dev/null | tr -d '\0' | xargs)
         case "$NAME" in
             sbl1)   write_gpt_slot "sbl1"   "firmware/sbl1.mbn" "$OFF" ;;
