@@ -148,13 +148,13 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
 
 - flash it directly
   ```shell
-  unzip openstick-ufi001c-linux.zip full_emmc.bin
+  unzip openstick-fullemmc.zip full_emmc.bin
   edl wf full_emmc.bin
   ```
 
   this wipes the calibration of the stick unless you write it back afterwards (`edl w <partition> <file>`) or inject it before flashing, see below
 - or use [openstick-installer](https://github.com/Basistiy/openstick-installer), which backs up the calibration, refuses to flash when a critical partition would stay blank, injects the partition files in place and reads the image back to verify the write
-  - download the **`openstick-ufi001c-linux`** artifact of the Actions run: it is served as `openstick-ufi001c-linux.zip` and holds nothing but `full_emmc.bin` at its root, so it can be dropped into the installer's `dist/` folder as is, or extracted and picked with *Custom image*
+  - download the **`openstick-fullemmc`** artifact of the Actions run: it is served as `openstick-fullemmc.zip` and holds nothing but `full_emmc.bin` at its root, so it can be dropped into the installer's `dist/` folder as is, or extracted and picked with *Custom image*
   - the image is built for **UFI001C** (`thwc,ufi001c`): `aboot` and the device tree are board specific, a stick of another board needs a rebuild with the matching `LK2ND_COMPATIBLE` and `<BOARD>`
   - put `fsc.bin`, `fsg.bin`, `modemst1.bin`, `modemst2.bin`, `persist.bin` and `sec.bin` (`modem.bin` optional) into the installer's `calibration/` folder first
 - the image size is `FULL_EMMC_SECTORS` (default `7340032` sectors, 3.5 GiB); set it to the sector count of a larger eMMC (`blockdev --getsz /dev/mmcblk0` on the stick) when building, but keep it below the device size: the installer rejects an image whose last partition ends past the backup GPT of the device
