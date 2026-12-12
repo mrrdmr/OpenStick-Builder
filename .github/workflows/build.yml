@@ -38,10 +38,6 @@ jobs:
 
       - name: Print full eMMC image checksum
         run: cat out/full_emmc.bin.sha256
-
-      # Raw eMMC image for `edl wf` / Basistiy/openstick-installer. The artifact
-      # is served as openstick-ufi001c-linux.zip, which is both the name the
-      # installer expects in dist/ and an archive containing full_emmc.bin.
       - name: Upload full eMMC image (openstick-installer)
         uses: actions/upload-artifact@v4
         with:
