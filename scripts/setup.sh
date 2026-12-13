@@ -501,7 +501,9 @@ reload_wcn36xx() {
 cleanup_wifi() {
     systemctl stop hostapd 2>/dev/null || true
     systemctl stop wpa_supplicant@wlan0 2>/dev/null || true
-    iw dev uap0 del 2>/dev/null || true
+    # Bounded: this request hangs in the driver on a firmware whose BSS delete
+    # already failed (see the note in apply_wifi()).
+    timeout 10 iw dev uap0 del 2>/dev/null || true
     ip link set wlan0 nomaster 2>/dev/null || true
     rm -f /etc/systemd/network/25-wlan0-sta.network
     while iptables -t nat -C POSTROUTING -o wlan0 -j MASQUERADE 2>/dev/null; do
@@ -548,6 +550,16 @@ wait_sta_address() {
 apply_wifi() {
     MODE="$1"
     write_wifi_configs
+
+    # Leaving a running AP for sta/off goes through a driver reload as well: on
+    # a firmware whose BSS delete already failed, "iw dev uap0 del" hangs inside
+    # the driver and "net-ctl.sh wifi off" never returned. Unloading the module
+    # removes uap0 without sending that request.
+    if [ "$MODE" = "sta" ] || [ "$MODE" = "off" ]; then
+        if [ -d /sys/class/net/uap0 ] || systemctl is-active --quiet hostapd 2>/dev/null; then
+            reload_wcn36xx
+        fi
+    fi
 
     case "$MODE" in
         off)

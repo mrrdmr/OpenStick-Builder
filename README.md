@@ -239,14 +239,20 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
 
 - Hotspot up but no client can join
 
-  `net-ctl.sh wifi ap|ap+sta` reloads the driver itself, so a fresh boot comes
-  up with a working AP. If the hotspot stops beaconing after a manual
-  `systemctl stop hostapd`, a mode switch or a `wifi off`, run
-  `net-ctl.sh wifi ap+sta` again — it resets the firmware. The underlying
-  wcn36xx bug is that deleting a BSS on this build fails
-  (`hal_delete_bss ... err=16`, `hal_delete_sta_self response failed err=7`)
-  and leaves the radio unable to start a new one until the driver is reloaded,
-  so `wifi off` followed by `wifi ap+sta` used to need a manual `modprobe -r`.
+  `net-ctl.sh wifi ap|ap+sta` reloads the driver before the AP is created, so
+  a fresh boot comes up with a working hotspot. `wifi sta` and `wifi off` reload
+  it first whenever an AP is running. The reason: on this build the wcn36xx
+  firmware can end up in a state where a BSS neither beacons nor can be deleted
+  (`hal_delete_bss ... err=16`, `hal_delete_sta_self response failed err=7`),
+  and `iw dev uap0 del` on such a firmware hangs inside the driver — which is
+  what an earlier `wifi off` did. If the hotspot ever stops beaconing after a
+  manual `systemctl stop hostapd`, run `net-ctl.sh wifi ap+sta` again.
+
+  `wifi off` stops hostapd and wpa_supplicant, removes `uap0`, drops the
+  station's networkd profile and the wlan0 NAT rule, brings `wlan0` down,
+  soft-blocks the radio through rfkill and saves `WIFI_MODE='off'`, so the
+  device comes up with Wi-Fi off after a reboot. Any `wifi ap|sta|ap+sta`
+  unblocks it again.
 
 - Default user
   
