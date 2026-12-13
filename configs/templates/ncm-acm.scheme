@@ -1,7 +1,7 @@
 # NCM (CDC Network Control Model) + ACM (serial port) composite gadget
 #
 # Default USB gadget scheme of the OpenStick image:
-#   usb0   - network interface (cdc_ncm), configured through systemd-networkd (scripts/setup.sh)
+#   usb0   - network interface (cdc_ncm), configured by NetworkManager (scripts/setup.sh)
 #   ttyGS0 - serial console (CDC ACM), root auto-login via serial-getty@ttyGS0
 
 attrs:

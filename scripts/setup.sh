@@ -42,7 +42,6 @@ apt-get install -qqy --no-install-recommends \
     ca-certificates \
     dnsmasq-base \
     dropbear \
-    hostapd \
     iproute2 \
     iptables \
     iw \
@@ -50,6 +49,7 @@ apt-get install -qqy --no-install-recommends \
     libconfig11 \
     locales \
     modemmanager \
+    network-manager \
     procps \
     qrtr-tools \
     rmtfs \
@@ -94,87 +94,25 @@ RuntimeMaxUse=12M
 EOF
 
 # ==============================================================================
-# 4. Network bridge br0 (192.168.5.1/24) and usb0
-# ==============================================================================
-mkdir -p /etc/systemd/network
+# 4. NetworkManager owns all interfaces (usb, wifi, wwan)
+#
+# The connection profiles are written by net-ctl.sh (--init-configs during the
+# build, and again whenever a setting changes): usb = shared 192.168.5.1/24,
+# hotspot = AP on a shared 192.168.4.0/24, wifi-sta = uplink client, usb-wan =
+# usb0 as an uplink, lte = gsm call through ModemManager. "shared" lets NM run
+# its own DHCP server and NAT, so there is no bridge, no dnsmasq unit and no
+# hand-written networkd config.
 
-cat << 'EOF' > /etc/systemd/network/05-br0.netdev
-[NetDev]
-Name=br0
-Kind=bridge
-EOF
-
-cat << 'EOF' > /etc/systemd/network/10-br0.network
-[Match]
-Name=br0
-
-[Network]
-Address=192.168.5.1/24
-IPForward=yes
-ConfigureWithoutCarrier=yes
-EOF
-
-cat << 'EOF' > /etc/systemd/network/20-usb0.network
-[Match]
-Name=usb0
-
-[Network]
-Bridge=br0
-EOF
-
-# wwan0 gets no .network file: the LTE link has no DHCP server. lte-connect.sh
-# applies the address of the connected bearer to it with route metric 300.
-
-systemctl enable systemd-networkd
+systemctl enable NetworkManager.service
 
 # ==============================================================================
-# 5. DHCP and DNS server on bridge br0 (dnsmasq)
-# ==============================================================================
-cat << 'EOF' > /etc/dnsmasq-br0.conf
-interface=br0
-bind-dynamic
-dhcp-range=192.168.5.10,192.168.5.100,255.255.255.0,12h
-dhcp-option=3,192.168.5.1
-dhcp-option=6,192.168.5.1
-cache-size=256
-server=77.88.8.8
-server=8.8.4.4
-no-resolv
-EOF
-
-cat << 'EOF' > /etc/systemd/system/dnsmasq-br0.service
-[Unit]
-Description=DHCP and DNS server for br0
-After=systemd-networkd.service
-Wants=systemd-networkd.service
-
-[Service]
-ExecStart=/usr/sbin/dnsmasq -k -C /etc/dnsmasq-br0.conf
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-systemctl enable dnsmasq-br0.service
 
 # ==============================================================================
 # 6. Unified Network Control (Wi-Fi, USB LAN/WAN & LTE QMI)
 # ==============================================================================
-mkdir -p /etc/hostapd /etc/wpa_supplicant
-
-if grep -q '^#*DAEMON_CONF=' /etc/default/hostapd 2>/dev/null; then
-    sed -i 's|^#*DAEMON_CONF=.*|DAEMON_CONF="/etc/hostapd/hostapd.conf"|' /etc/default/hostapd
-else
-    echo 'DAEMON_CONF="/etc/hostapd/hostapd.conf"' >> /etc/default/hostapd
-fi
-
-systemctl unmask hostapd.service
-systemctl disable hostapd.service 2>/dev/null || true
-# net-ctl.sh runs wpa_supplicant@wlan0 when it needs a station link; the generic
-# instance started at boot would keep wlan0 busy and make hostapd fail to start
-systemctl mask wpa_supplicant.service 2>/dev/null || true
+# NetworkManager runs its own wpa_supplicant (station and AP mode) and picks
+# the profiles up through `nmcli connection reload`, so the image ships no
+# hostapd/wpa_supplicant configuration of its own.
 
 # Persistent configuration file for net-ctl.sh
 cat << EOF > /etc/net-ctl.conf
@@ -202,187 +140,13 @@ cat << 'UDEV_A2' > /etc/udev/rules.d/50-bam-dmux-a2.rules
 SUBSYSTEM=="platform", KERNEL=="4080000.remoteproc:bam-dmux", ATTR{power/control}="on"
 UDEV_A2
 
-# ModemManager is the only user of the modem's QMI port: it makes the data call
-# (see lte-connect.sh), and nothing else may open the port while it runs, or the
-# two readers take each other's replies. The unit ships with the package, masked
-# or not; make sure it is enabled.
+# ModemManager is the only QMI client: NetworkManager's gsm connection makes
+# the data call through it, and nothing else may open the QMI port while it
+# runs, or two readers take each other's replies. The unit ships with the
+# package; make sure it is enabled.
 systemctl unmask ModemManager.service 2>/dev/null || true
 systemctl enable ModemManager.service
 
-cat << 'EOF' > /usr/local/bin/lte-connect.sh
-#!/bin/sh -e
-# LTE uplink through ModemManager; started by net-ctl.sh (net-ctl.service).
-#
-# The data call has to be set up by ModemManager. On this modem (UFI001C,
-# firmware UFI001CT 20211106) IP packets only pass for a WDS client that was
-# bound to the data port (a2-mux-rmnet0) before the call was started, with the
-# link layer set to raw-ip. qmicli cannot combine --wds-bind-data-port with
-# --wds-start-network, so a call made with qmicli comes up, gets an address and
-# passes no data at all. ModemManager does both.
-#
-# ModemManager does not configure the interface itself (it leaves that to a
-# network manager), so the address of the connected bearer is applied to wwan0
-# here. There is no DHCP server on this link.
-
-CONF_FILE="/etc/net-ctl.conf"
-IFACE="wwan0"
-ROUTE_METRIC=300
-
-[ -f "$CONF_FILE" ] && . "$CONF_FILE"
-APN="${MODEM_APN:-}"
-
-# Value of one "key : value" line from `mmcli -K`; empty when unknown
-mm_value() {
-    KEY="$1"
-    shift
-    mmcli "$@" -K 2>/dev/null | awk -F ' *: *' -v k="$KEY" '$1 == k { print $2; exit }'
-}
-
-# Index of the first modem ModemManager lists, or nothing. The index is looked up
-# again on every round: after a modem restart the old path is no longer valid.
-find_modem() {
-    mmcli -L 2>/dev/null | grep -oE '/Modem/[0-9]+' | head -n 1 | cut -d/ -f3
-}
-
-# Bearers of a modem as bearer numbers. mmcli 1.24 has no --list-bearers; the
-# modem object lists the bearer paths, one per "value[n]" key.
-modem_bearers() {
-    N=$(mm_value modem.generic.bearers.length -m "$1")
-    i=1
-    while [ "$i" -le "${N:-0}" ] 2>/dev/null; do
-        mm_value "modem.generic.bearers.value[$i]" -m "$1" | grep -o '[0-9]*$'
-        i=$((i + 1))
-    done
-}
-
-# Bearer that already carries the data call, or nothing
-connected_bearer() {
-    for b in $(modem_bearers "$1"); do
-        if [ "$(mm_value bearer.status.connected -b "$b")" = "yes" ]; then
-            echo "$b"
-            return 0
-        fi
-    done
-    return 1
-}
-
-start_call() {
-    # apn= (empty) lets the network choose the APN, the "automatic" setting
-    if [ -n "$APN" ]; then
-        PROPS="apn=${APN},ip-type=ipv4"
-    else
-        PROPS="apn=,ip-type=ipv4"
-    fi
-    mmcli -m "$1" --simple-connect="$PROPS" 2>/dev/null | sed -n 's|.*[/]Bearer[/]\([0-9]\+\).*|\1|p'
-}
-
-apply_settings() {
-    ADDR=$(mm_value bearer.ipv4-config.address -b "$1")
-    PREFIX=$(mm_value bearer.ipv4-config.prefix -b "$1")
-    GW=$(mm_value bearer.ipv4-config.gateway -b "$1")
-    MTU=$(mm_value bearer.ipv4-config.mtu -b "$1")
-    [ -n "$ADDR" ] && [ -n "$PREFIX" ] && [ -n "$GW" ] || return 1
-    case "$PREFIX" in ''|*[!0-9]*) return 1 ;; esac
-
-    ip link set "$IFACE" up 2>/dev/null || true
-    # Drop an address left from a previous call; the new call may get another one
-    for old in $(ip -4 -o addr show dev "$IFACE" scope global 2>/dev/null | awk '{print $4}'); do
-        [ "$old" = "$ADDR/$PREFIX" ] || ip addr del "$old" dev "$IFACE" 2>/dev/null || true
-    done
-    ip addr replace "$ADDR/$PREFIX" dev "$IFACE" 2>/dev/null || \
-        ip addr add "$ADDR/$PREFIX" dev "$IFACE" 2>/dev/null || true
-    ip route replace default via "$GW" dev "$IFACE" metric "$ROUTE_METRIC" 2>/dev/null || true
-    case "$MTU" in
-        ''|*[!0-9]*) ;;
-        *) [ "$MTU" -gt 576 ] && ip link set "$IFACE" mtu "$MTU" 2>/dev/null || true ;;
-    esac
-    iptables -t nat -C POSTROUTING -o "$IFACE" -j MASQUERADE 2>/dev/null || \
-        iptables -t nat -A POSTROUTING -o "$IFACE" -j MASQUERADE
-    STATE="up $ADDR/$PREFIX via $GW"
-    if [ "$(cat /run/lte-connect.state 2>/dev/null)" != "$STATE" ]; then
-        echo "$STATE" > /run/lte-connect.state
-        echo "LTE: data call up, $ADDR/$PREFIX via $GW"
-    fi
-    return 0
-}
-
-# Called by the unit's ExecStop: end the call and leave nothing behind
-stop_call() {
-    MODEM=$(find_modem)
-    [ -n "$MODEM" ] && mmcli -m "$MODEM" --simple-disconnect >/dev/null 2>&1 || true
-    rm -f /run/lte-connect.state
-    ip addr flush dev "$IFACE" 2>/dev/null || true
-    ip link set "$IFACE" down 2>/dev/null || true
-    while iptables -t nat -C POSTROUTING -o "$IFACE" -j MASQUERADE 2>/dev/null; do
-        iptables -t nat -D POSTROUTING -o "$IFACE" -j MASQUERADE
-    done
-    echo "LTE: data call stopped"
-}
-
-if [ "${1:-}" = "--stop" ]; then
-    stop_call
-    exit 0
-fi
-
-MODEM=
-BEARER=
-FAILS=0
-while true; do
-    # ModemManager starts in the background and needs some seconds to initialise
-    # the modem, so it is normal for the first rounds to find nothing
-    if [ -z "$MODEM" ] || ! mmcli -m "$MODEM" >/dev/null 2>&1; then
-        MODEM=$(find_modem)
-        BEARER=
-        if [ -z "$MODEM" ]; then
-            sleep 5
-            continue
-        fi
-        [ "$FAILS" -eq 0 ] && echo "ModemManager: modem $MODEM available"
-    fi
-
-    if [ -z "$BEARER" ] || [ "$(mm_value bearer.status.connected -b "$BEARER")" != "yes" ]; then
-        # A call left up by a previous run of this service is reused
-        BEARER=$(connected_bearer "$MODEM" || true)
-        if [ -z "$BEARER" ]; then
-            BEARER=$(start_call "$MODEM")
-        fi
-        if [ -z "$BEARER" ]; then
-            FAILS=$((FAILS + 1))
-            [ "$FAILS" -eq 1 ] && echo "LTE: no data call yet (no network, SIM or signal?), retrying" >&2
-            sleep 15
-            continue
-        fi
-        FAILS=0
-        sleep 2
-    fi
-
-    apply_settings "$BEARER" || true
-    sleep 10
-done
-EOF
-chmod +x /usr/local/bin/lte-connect.sh
-
-cat << 'EOF' > /etc/systemd/system/lte-connect.service
-[Unit]
-Description=LTE Data Call through ModemManager
-# net-ctl.service is not listed on purpose: it starts this unit itself, and a
-# start ordered after it would wait for net-ctl.service to finish, i.e. itself.
-After=ModemManager.service systemd-networkd.service
-Wants=ModemManager.service
-
-[Service]
-Type=simple
-ExecStart=/usr/local/bin/lte-connect.sh
-ExecStop=/usr/local/bin/lte-connect.sh --stop
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-# Started and stopped by net-ctl.sh (LTE_MODE in /etc/net-ctl.conf)
-systemctl disable lte-connect.service 2>/dev/null || true
 
 cat << 'EOF' > /usr/local/bin/net-ctl.sh
 #!/bin/sh -e
@@ -394,24 +158,18 @@ if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/de
     exec sudo -n "$0" "$@"
 fi
 
-# br0 clients (Wi-Fi AP, USB LAN) need IPv4 forwarding to reach the uplink; without
-# it they get a DHCP lease and then no route at all.
-sysctl -q -w net.ipv4.ip_forward=1 2>/dev/null || echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null || true
-
+# Rules of engagement, so that this script cannot break NetworkManager (NM) or
+# ModemManager (MM):
+#   - every interface change goes through NM: profiles are written and then
+#     "nmcli connection up/down" activates or deactivates them; the script never
+#     changes addresses, routes or DHCP on an interface NM manages
+#   - ModemManager is the only QMI client: nothing here opens the QMI port;
+#     the LTE call is NM's gsm connection, modem state is read through mmcli
+#   - the exceptions are the things NM does not do itself: the wcn36xx driver
+#     reload (firmware quirk), creating the extra uap0 AP interface, uap0's MAC
+#     address (NM keeps it: cloned-mac-address=preserve) and rfkill
 CONF_FILE="/etc/net-ctl.conf"
-
-# The modem is driven by ModemManager only (mmcli): nothing else may open the
-# QMI port while it runs. Index of the first modem it lists, or nothing.
-find_modem() {
-    mmcli -L 2>/dev/null | grep -oE '/Modem/[0-9]+' | head -n 1 | cut -d/ -f3
-}
-
-# Value of one "key : value" line from `mmcli -K`; empty when unknown
-mm_value() {
-    KEY="$1"
-    shift
-    mmcli "$@" -K 2>/dev/null | awk -F ' *: *' -v k="$KEY" '$1 == k { print $2; exit }'
-}
+NM_DIR=/etc/NetworkManager/system-connections
 
 # Defaults if config is missing
 WIFI_MODE="ap"
@@ -458,37 +216,139 @@ save_config() {
     chmod 0600 "$CONF_FILE"
 }
 
-write_wifi_configs() {
-    cat << HOSTAPD > /etc/hostapd/hostapd.conf
-interface=wlan0
-bridge=br0
-driver=nl80211
-ctrl_interface=/run/hostapd
-ctrl_interface_group=0
+# Connection profiles (NetworkManager keyfile). "shared" makes NM run its own
+# DHCP server and NAT, so clients of the hotspot and of the USB port each get
+# their own subnet. Hotspot address is 192.168.4.1, USB is 192.168.5.1.
+write_profiles() {
+    AP_IF="${AP_IF:-wlan0}"
+    mkdir -p "$NM_DIR"
+    chmod 0700 "$NM_DIR"
+
+    cat << NMEOF > "$NM_DIR/usb.nmconnection"
+[connection]
+id=usb
+type=ethernet
+interface-name=usb0
+autoconnect=${USB_AUTOCONNECT:-true}
+
+[ethernet]
+
+[ipv4]
+address1=192.168.5.1/24
+method=shared
+
+[ipv6]
+addr-gen-mode=default
+method=disabled
+
+[proxy]
+NMEOF
+
+    cat << NMEOF > "$NM_DIR/usb-wan.nmconnection"
+[connection]
+id=usb-wan
+type=ethernet
+interface-name=usb0
+autoconnect=false
+
+[ethernet]
+
+[ipv4]
+method=auto
+route-metric=100
+
+[ipv6]
+addr-gen-mode=default
+method=disabled
+
+[proxy]
+NMEOF
+
+    cat << NMEOF > "$NM_DIR/wifi-sta.nmconnection"
+[connection]
+id=wifi-sta
+type=wifi
+interface-name=wlan0
+autoconnect=false
+
+[wifi]
+mode=infrastructure
+ssid=${STA_SSID}
+
+[wifi-security]
+key-mgmt=wpa-psk
+psk=${STA_PASS}
+
+[ipv4]
+method=auto
+route-metric=200
+
+[ipv6]
+addr-gen-mode=default
+method=disabled
+
+[proxy]
+NMEOF
+
+    # AP_CHANNEL is set only in plain ap mode: in ap+sta the single radio must
+    # keep following the station's channel, so the profile leaves it open.
+    # cloned-mac-address=preserve keeps the MAC address that was assigned to
+    # uap0 (or the interface's own in plain ap mode) instead of restoring the
+    # permanent one, which would collide with the station interface.
+    cat << NMEOF > "$NM_DIR/hotspot.nmconnection"
+[connection]
+id=hotspot
+type=wifi
+interface-name=${AP_IF}
+autoconnect=false
+
+[wifi]
+band=bg
+mode=ap
+${AP_CHANNEL:+channel=${AP_CHANNEL}}
 ssid=${WIFI_SSID}
-hw_mode=g
-channel=${WIFI_CHANNEL}
-ieee80211n=1
-ht_capab=[SHORT-GI-20]
-wmm_enabled=1
-auth_algs=1
-wpa=2
-wpa_passphrase=${WIFI_PASS}
-wpa_key_mgmt=WPA-PSK
-rsn_pairwise=CCMP
-HOSTAPD
-    chmod 0600 /etc/hostapd/hostapd.conf
+cloned-mac-address=preserve
 
-    cat << WPA > /etc/wpa_supplicant/wpa_supplicant-wlan0.conf
-ctrl_interface=/run/wpa_supplicant
-update_config=1
+[wifi-security]
+group=ccmp;
+key-mgmt=wpa-psk
+pairwise=ccmp;
+proto=rsn;
+psk=${WIFI_PASS}
 
-network={
-    ssid="${STA_SSID}"
-    psk="${STA_PASS}"
-}
-WPA
-    chmod 0600 /etc/wpa_supplicant/wpa_supplicant-wlan0.conf
+[ipv4]
+address1=192.168.4.1/24
+method=shared
+
+[ipv6]
+addr-gen-mode=default
+method=disabled
+
+[proxy]
+NMEOF
+
+    cat << NMEOF > "$NM_DIR/lte.nmconnection"
+[connection]
+id=lte
+type=gsm
+autoconnect=false
+
+[gsm]
+${MODEM_APN:+apn=${MODEM_APN}}
+
+[ipv4]
+method=auto
+route-metric=300
+
+[ipv6]
+addr-gen-mode=default
+method=disabled
+
+[proxy]
+NMEOF
+
+    chmod 0600 "$NM_DIR"/*.nmconnection
+    nmcli connection reload 2>/dev/null || true
 }
 
 set_rfkill_wifi() {
@@ -502,32 +362,32 @@ set_rfkill_wifi() {
 }
 
 wait_for_ifaces() {
+    # Only the rfkill soft-unblock is done by hand: NetworkManager owns the
+    # link state of every interface it manages, so net-ctl.sh never runs
+    # "ip link set wlan0 up" or similar behind its back.
     i=0
     while [ "$i" -lt 30 ]; do
-        if [ -d /sys/class/net/wlan0 ] && [ -d /sys/class/net/br0 ]; then
+        if [ -d /sys/class/net/wlan0 ]; then
             set_rfkill_wifi 0
-            ip link set wlan0 up 2>/dev/null || true
             return 0
         fi
         sleep 1
         i=$((i + 1))
     done
-    MISSING=""
-    [ -d /sys/class/net/br0 ] || MISSING="br0"
-    [ -d /sys/class/net/wlan0 ] || MISSING="${MISSING:+${MISSING} }wlan0"
-    echo "Warning: ${MISSING} not found after 30s (wcnss firmware still loading?)" >&2
+    echo "Warning: wlan0 not found after 30s (wcnss firmware still loading?)" >&2
     return 1
 }
 
 # wcn36xx comes up from a cold boot in a state where a BSS created afterwards
-# never starts beaconing: hostapd logs "AP-ENABLED", clients never see the SSID,
-# and a later stop fails with "hal_delete_bss ... err=16".  Reloading the driver
-# is the only reliable reset, so do it before the AP interface is created.
+# never starts beaconing, and a later stop fails with "hal_delete_bss ...
+# err=16". Reloading the driver is the only reliable reset, so do it before the
+# AP interface is created (also when leaving ap/ap+sta: "iw dev uap0 del" hangs
+# inside the driver on a firmware whose BSS delete already failed).
 # Bounded with timeout: a wedged firmware must not hang net-ctl.
 reload_wcn36xx() {
     [ -d /sys/module/wcn36xx ] || return 0
-    systemctl stop hostapd 2>/dev/null || true
-    systemctl stop wpa_supplicant@wlan0 2>/dev/null || true
+    nmcli connection down hotspot 2>/dev/null || true
+    nmcli connection down wifi-sta 2>/dev/null || true
     sleep 1
     timeout 20 modprobe -r wcn36xx 2>/dev/null || true
     sleep 2
@@ -535,75 +395,25 @@ reload_wcn36xx() {
     sleep 4
 }
 
-cleanup_wifi() {
-    systemctl stop hostapd 2>/dev/null || true
-    systemctl stop wpa_supplicant@wlan0 2>/dev/null || true
-    # Bounded: this request hangs in the driver on a firmware whose BSS delete
-    # already failed (see the note in apply_wifi()).
-    timeout 10 iw dev uap0 del 2>/dev/null || true
-    ip link set wlan0 nomaster 2>/dev/null || true
-    rm -f /etc/systemd/network/25-wlan0-sta.network
-    while iptables -t nat -C POSTROUTING -o wlan0 -j MASQUERADE 2>/dev/null; do
-        iptables -t nat -D POSTROUTING -o wlan0 -j MASQUERADE
-    done
-}
-
-enable_sta_network() {
-    cat << 'NET' > /etc/systemd/network/25-wlan0-sta.network
-[Match]
-Name=wlan0
-
-[Network]
-DHCP=ipv4
-
-[DHCPv4]
-RouteMetric=200
-NET
-    iptables -t nat -C POSTROUTING -o wlan0 -j MASQUERADE 2>/dev/null || \
-        iptables -t nat -A POSTROUTING -o wlan0 -j MASQUERADE
-    networkctl reload 2>/dev/null || true
-    networkctl reconfigure wlan0 2>/dev/null || true
-}
-
-# networkd can run its first DHCP attempt before wpa_supplicant finished the
-# association, leaving wlan0 without a lease while the AP is already up. Nudge
-# it once and wait, otherwise the hotspot has no uplink after a reboot.
-wait_sta_address() {
-    i=0
-    while [ "$i" -lt 20 ]; do
-        if ip -4 -o addr show dev wlan0 scope global 2>/dev/null | grep -q 'inet '; then
-            return 0
-        fi
-        if [ "$i" -eq 4 ]; then
-            networkctl reconfigure wlan0 >/dev/null 2>&1 || true
-        fi
-        sleep 1
-        i=$((i + 1))
-    done
-    echo "Warning: wlan0 has no IPv4 lease, the uplink may be unusable" >&2
-    return 1
-}
-
 apply_wifi() {
     MODE="$1"
-    write_wifi_configs
 
     # Leaving a running AP for sta/off goes through a driver reload as well: on
     # a firmware whose BSS delete already failed, "iw dev uap0 del" hangs inside
-    # the driver and "net-ctl.sh wifi off" never returned. Unloading the module
-    # removes uap0 without sending that request.
+    # the driver and "net-ctl.sh wifi off" never returned.
     if [ "$MODE" = "sta" ] || [ "$MODE" = "off" ]; then
-        if [ -d /sys/class/net/uap0 ] || systemctl is-active --quiet hostapd 2>/dev/null; then
+        if [ -d /sys/class/net/uap0 ] || nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null | grep -q '^hotspot:'; then
             reload_wcn36xx
         fi
     fi
 
     case "$MODE" in
         off)
-            cleanup_wifi
-            ip link set wlan0 down 2>/dev/null || true
+            # Both profiles are already down (reload_wcn36xx above took care of
+            # that); blocking the radio through rfkill is the one switch NM
+            # respects and never overrides by itself.
+            write_profiles
             set_rfkill_wifi 1
-            networkctl reload 2>/dev/null || true
             WIFI_MODE="off"
             save_config
             echo "Wi-Fi: OFF"
@@ -611,55 +421,33 @@ apply_wifi() {
         ap)
             reload_wcn36xx
             wait_for_ifaces || { echo "Wi-Fi: AP mode not applied, wlan0 is unavailable" >&2; return 1; }
-            cleanup_wifi
-            sed -i 's/^interface=.*/interface=wlan0/' /etc/hostapd/hostapd.conf
-            networkctl reload 2>/dev/null || true
-            networkctl reconfigure br0 2>/dev/null || true
-            sleep 1
-            systemctl start hostapd || { echo "Wi-Fi: hostapd failed to start" >&2; return 1; }
+            AP_IF=wlan0
+            AP_CHANNEL="$WIFI_CHANNEL"
+            write_profiles
+            nmcli connection up hotspot || { echo "Wi-Fi: hotspot failed to activate" >&2; return 1; }
             WIFI_MODE="ap"
             save_config
-            echo "Wi-Fi: AP mode (SSID: ${WIFI_SSID}, ch: ${WIFI_CHANNEL} -> br0)"
+            echo "Wi-Fi: AP mode (SSID: ${WIFI_SSID}, ch: ${WIFI_CHANNEL}, 192.168.4.1/24)"
             ;;
         sta)
             wait_for_ifaces || { echo "Wi-Fi: STA mode not applied, wlan0 is unavailable" >&2; return 1; }
-            cleanup_wifi
-            enable_sta_network
-            systemctl start wpa_supplicant@wlan0 || true
+            write_profiles
+            nmcli connection up wifi-sta || { echo "Wi-Fi: station did not connect (wrong credentials or no network?)" >&2; return 1; }
             WIFI_MODE="sta"
             save_config
-            wait_sta_address || true
-            echo "Wi-Fi: STA mode (connecting to ${STA_SSID})"
+            echo "Wi-Fi: STA mode (connected to ${STA_SSID})"
             ;;
         ap+sta)
             reload_wcn36xx
             wait_for_ifaces || { echo "Wi-Fi: AP+STA mode not applied, wlan0 is unavailable" >&2; return 1; }
-            # wcn36xx runs both roles on one radio, so the AP has to follow the STA
-            # channel; the channel from the config is ignored in this mode.
-            cleanup_wifi
-            enable_sta_network
-            systemctl start wpa_supplicant@wlan0 || true
-
-            echo "Waiting for STA (wlan0) to connect and lock channel..."
-            CHAN=""
-            i=0
-            while [ "$i" -lt 15 ]; do
-                CHAN=$(iw dev wlan0 info 2>/dev/null | awk '/channel/ {print $2}')
-                [ -n "$CHAN" ] && break
-                sleep 1
-                i=$((i + 1))
-            done
-
-            if [ -z "$CHAN" ] || [ "$CHAN" -lt 1 ] || [ "$CHAN" -gt 11 ] 2>/dev/null; then
-                echo "Warning: STA channel '${CHAN:-none}' unsupported for 2.4GHz AP, using channel ${WIFI_CHANNEL}"
-                CHAN="${WIFI_CHANNEL}"
-            fi
-
-            wait_sta_address || true
+            AP_IF=uap0
+            AP_CHANNEL=""
+            write_profiles
+            nmcli connection up wifi-sta || { echo "Wi-Fi: station did not connect (wrong credentials or no network?)" >&2; return 1; }
 
             iw dev wlan0 interface add uap0 type __ap || { echo "Wi-Fi: could not create uap0" >&2; return 1; }
             # wlan0 already carries a 02: address, so rewriting the first octet kept
-            # it identical and hostapd failed with "Name not unique on network" (the
+            # it identical and the AP failed with "Name not unique on network" (the
             # driver hands the phy address to the new AP interface). Keep the vendor
             # bytes, force the locally-administered bit and give uap0 a distinct tail.
             ORIG_MAC=$(cat /sys/class/net/wlan0/address 2>/dev/null || true)
@@ -679,17 +467,13 @@ apply_wifi() {
                 return 1
             fi
 
-            sed -i 's/^interface=.*/interface=uap0/' /etc/hostapd/hostapd.conf
-            sed -i "s/^channel=.*/channel=${CHAN}/" /etc/hostapd/hostapd.conf
-            if ! systemctl start hostapd; then
-                echo "Wi-Fi: hostapd failed to start on uap0, dropping the AP interface" >&2
-                ip link del uap0 2>/dev/null || true
-                return 1
-            fi
-            ip link set dev uap0 master br0 2>/dev/null || true
+            # The single radio keeps following the station's channel; the hotspot
+            # profile leaves the channel open for exactly that reason.
+            nmcli connection up hotspot || { echo "Wi-Fi: hotspot failed to activate on uap0" >&2; ip link del uap0 2>/dev/null || true; return 1; }
+            CHAN=$(iw dev wlan0 info 2>/dev/null | awk '/channel/ {print $2}')
             WIFI_MODE="ap+sta"
             save_config
-            echo "Wi-Fi: AP+STA mode (STA: ${STA_SSID}, AP: ${WIFI_SSID} [$AP_MAC] -> br0 on ch ${CHAN})"
+            echo "Wi-Fi: AP+STA mode (STA: ${STA_SSID}, AP: ${WIFI_SSID} [${AP_MAC}] on ch ${CHAN:-sta})"
             ;;
         *)
             echo "Invalid Wi-Fi mode: $MODE (expected: ap | sta | ap+sta | off)" >&2
@@ -702,43 +486,20 @@ apply_usb() {
     STATE="$1"
     case "$STATE" in
         lan)
-            ip link set usb0 nomaster 2>/dev/null || true
-            cat << 'NET' > /etc/systemd/network/20-usb0.network
-[Match]
-Name=usb0
-
-[Network]
-Bridge=br0
-NET
-            while iptables -t nat -C POSTROUTING -o usb0 -j MASQUERADE 2>/dev/null; do
-                iptables -t nat -D POSTROUTING -o usb0 -j MASQUERADE
-            done
-            ip addr flush dev usb0 2>/dev/null || true
-            networkctl reload 2>/dev/null || true
-            networkctl reconfigure usb0 br0 2>/dev/null || true
+            write_profiles
+            nmcli connection down usb-wan 2>/dev/null || true
+            nmcli connection up usb 2>/dev/null || true
             USB_MODE="lan"
             save_config
-            echo "USB: LAN mode (usb0 -> br0 192.168.5.1/24)"
+            echo "USB: LAN mode (usb0 shared 192.168.5.1/24, the host gets an address)"
             ;;
         wan)
-            ip link set usb0 nomaster 2>/dev/null || true
-            cat << 'NET' > /etc/systemd/network/20-usb0.network
-[Match]
-Name=usb0
-
-[Network]
-DHCP=ipv4
-
-[DHCPv4]
-RouteMetric=100
-NET
-            iptables -t nat -C POSTROUTING -o usb0 -j MASQUERADE 2>/dev/null || \
-                iptables -t nat -A POSTROUTING -o usb0 -j MASQUERADE
-            networkctl reload 2>/dev/null || true
-            networkctl reconfigure usb0 2>/dev/null || true
+            write_profiles
+            nmcli connection down usb 2>/dev/null || true
+            nmcli connection up usb-wan 2>/dev/null || true
             USB_MODE="wan"
             save_config
-            echo "USB: WAN mode (usb0 DHCP client + NAT)"
+            echo "USB: WAN mode (usb0 is an uplink, address by DHCP from the host)"
             ;;
         *)
             echo "Invalid USB mode: $STATE (expected: lan | wan)" >&2
@@ -751,17 +512,16 @@ apply_lte() {
     STATE="$1"
     case "$STATE" in
         on)
+            write_profiles
+            nmcli connection up lte || { echo "LTE: connection failed (no network, SIM or signal?)" >&2; return 1; }
             LTE_MODE="on"
             save_config
-            # A restart ends a call that is already up, so a changed APN is used
-            systemctl restart lte-connect.service
             echo "LTE: ON (APN: ${MODEM_APN:-auto})"
             ;;
         off)
+            nmcli connection down lte 2>/dev/null || true
             LTE_MODE="off"
             save_config
-            # The service's ExecStop ends the call and clears wwan0 and its NAT rule
-            systemctl stop lte-connect.service 2>/dev/null || true
             echo "LTE: OFF"
             ;;
         *)
@@ -771,18 +531,30 @@ apply_lte() {
     esac
 }
 
+# Index of the first modem ModemManager lists, or nothing
+find_modem() {
+    mmcli -L 2>/dev/null | grep -oE '/Modem/[0-9]+' | head -n 1 | cut -d/ -f3
+}
+
+# Value of one "key : value" line from `mmcli -K`; empty when unknown
+mm_value() {
+    KEY="$1"
+    shift
+    mmcli "$@" -K 2>/dev/null | awk -F ' *: *' -v k="$KEY" '$1 == k { print $2; exit }'
+}
+
 show_status() {
     echo "=== Network Status ==="
     echo "Wi-Fi mode : ${WIFI_MODE} (AP: '${WIFI_SSID}' ch ${WIFI_CHANNEL}, STA: '${STA_SSID}')"
     echo "USB mode   : ${USB_MODE}"
     echo "LTE mode   : ${LTE_MODE} (APN: '${MODEM_APN:-auto}')"
     echo "--- Interfaces ---"
-    # One missing interface (uap0 in plain AP mode, usb0 without a host) makes
-    # `ip addr show a b c` fail as a whole, so query them one by one.
-    for i in br0 usb0 wlan0 uap0 wwan0; do
+    for i in usb0 wlan0 uap0 wwan0; do
         [ -d "/sys/class/net/$i" ] || continue
         ip -br addr show dev "$i" 2>/dev/null || true
     done
+    echo "--- NetworkManager connections ---"
+    nmcli -t -f NAME,TYPE,DEVICE connection show --active 2>/dev/null | sed 's/^/  /'
     echo "--- Modem (ModemManager) ---"
     MODEM=$(find_modem)
     if [ -z "$MODEM" ]; then
@@ -793,20 +565,17 @@ show_status() {
         echo "  network    : $(mm_value 'modem.generic.access-technologies.value[1]' -m "$MODEM")"
         echo "  signal     : $(mm_value modem.generic.signal-quality.value -m "$MODEM") %"
         echo "  IMEI       : $(mm_value modem.generic.equipment-identifier -m "$MODEM")"
-        SIM_PATH=$(mm_value modem.generic.sim -m "$MODEM")
-        echo "  SIM        : $(mm_value sim.properties.operator-name -i "$SIM_PATH")"
+        echo "  SIM        : $(mm_value sim.properties.operator-name -i "$(mm_value modem.generic.sim -m "$MODEM")")"
         echo "--- LTE data call ---"
-        CALL="none"
         N=$(mm_value modem.generic.bearers.length -m "$MODEM")
         i=1
         while [ "$i" -le "${N:-0}" ] 2>/dev/null; do
             b=$(mm_value "modem.generic.bearers.value[$i]" -m "$MODEM" | grep -o '[0-9]*$')
             if [ "$(mm_value bearer.status.connected -b "$b")" = "yes" ]; then
-                CALL="bearer $b, $(mm_value bearer.ipv4-config.address -b "$b")/$(mm_value bearer.ipv4-config.prefix -b "$b") via $(mm_value bearer.ipv4-config.gateway -b "$b")"
+                echo "  bearer $b, $(mm_value bearer.ipv4-config.address -b "$b")/$(mm_value bearer.ipv4-config.prefix -b "$b") via $(mm_value bearer.ipv4-config.gateway -b "$b")"
             fi
             i=$((i + 1))
         done
-        echo "  $CALL"
     fi
 }
 
@@ -818,7 +587,7 @@ run_step() {
 
 case "$1" in
     --init-configs)
-        write_wifi_configs
+        write_profiles
         ;;
     --boot)
         run_step usb apply_usb "${USB_MODE}"
@@ -836,7 +605,11 @@ case "$1" in
         WIFI_PASS="$3"
         [ -n "$4" ] && WIFI_CHANNEL="$4"
         save_config
-        [ "$WIFI_MODE" != "off" ] && apply_wifi "$WIFI_MODE" || write_wifi_configs
+        if [ "$WIFI_MODE" != "off" ]; then
+            apply_wifi "$WIFI_MODE"
+        else
+            write_profiles
+        fi
         ;;
     set-sta)
         [ -n "$2" ] && [ -n "$3" ] || { print_help >&2; exit 1; }
@@ -846,7 +619,7 @@ case "$1" in
         if [ "$WIFI_MODE" = "sta" ] || [ "$WIFI_MODE" = "ap+sta" ]; then
             apply_wifi "$WIFI_MODE"
         else
-            write_wifi_configs
+            write_profiles
         fi
         ;;
     usb)
@@ -861,8 +634,10 @@ case "$1" in
         MODEM_APN="${2:-}"
         save_config
         if [ "$LTE_MODE" = "on" ]; then
+            apply_lte "off"
             apply_lte "on"
         else
+            write_profiles
             echo "APN updated to '${MODEM_APN:-auto}' (LTE currently OFF)"
         fi
         ;;
@@ -880,14 +655,14 @@ esac
 EOF
 chmod +x /usr/local/bin/net-ctl.sh
 
-# Generate initial hostapd and wpa_supplicant configs during build without touching interfaces
+# Generate the initial NetworkManager connection profiles (no interface is touched)
 /usr/local/bin/net-ctl.sh --init-configs
 
 cat << 'EOF' > /etc/systemd/system/net-ctl.service
 [Unit]
 Description=Unified Wi-Fi, USB and LTE Network Controller
-After=systemd-networkd.service msm-firmware-loader.service rmtfs.service qrtr-ns.service network.target
-Wants=systemd-networkd.service rmtfs.service qrtr-ns.service
+After=NetworkManager.service msm-firmware-loader.service rmtfs.service qrtr-ns.service network.target
+Wants=NetworkManager.service rmtfs.service qrtr-ns.service
 
 [Service]
 Type=oneshot

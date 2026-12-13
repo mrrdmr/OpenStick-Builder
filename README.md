@@ -162,7 +162,7 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
 
 ## Post-Install
 - USB gadget: the default scheme is [`ncm-acm.scheme`](configs/templates/ncm-acm.scheme) (loaded by `usb-gadget.service`)
-  - `usb0`: NCM network interface, bridged into `br0` (192.168.5.1/24)
+  - `usb0`: NCM network interface, shared `192.168.5.1/24` by NetworkManager (built-in DHCP and NAT for the host)
   - `ttyGS0`: CDC ACM serial console (115200 baud) with root auto-login
   - the other schemes from `configs/templates` are installed to `/etc/gt/templates`; to switch on the device
     ```shell
@@ -171,28 +171,32 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
     ```
     and edit `/etc/systemd/system/usb-gadget.service` to keep the change after a reboot
 
-- Network configuration, set up by [`net-ctl.sh`](scripts/setup.sh) from `/etc/net-ctl.conf` (`br0` and `usb0` through systemd-networkd, DHCP/DNS through dnsmasq)
+- Network configuration: [NetworkManager](https://networkmanager.dev) owns every interface. The connection profiles are written by [`net-ctl.sh`](scripts/setup.sh) from `/etc/net-ctl.conf`; every `method=shared` network (USB, hotspot) runs its own DHCP server and NAT, so there is no bridge, no dnsmasq unit and no hand-written interface config
 
-  | br0 (USB `usb0` + Wi-Fi AP) | |
+  | USB `usb0` | |
   | ----- | ---- |
   | ip addr | 192.168.5.1/24 |
-  | DHCP range | 192.168.5.10 - 192.168.5.100 |
+  | client addresses | handed out by the built-in DHCP server |
 
-  | Wi-Fi AP (`wlan0` in `ap` mode, `uap0` in `ap+sta` mode) | |
+  | Wi-Fi hotspot (`wlan0` in `ap` mode, `uap0` in `ap+sta` mode) | |
   | ----- | ---- |
+  | ip addr | 192.168.4.1/24 |
   | ssid | OpenStick |
   | password | 12345678 |
   | channel | 6 |
 
   `wifi ap+sta` runs the hotspot and the uplink on the single wcn36xx radio: the
-  AP follows the channel the station associated on, so `channel` above only
-  applies to plain `ap`. Both interfaces share the same key table, so a client
-  that keeps failing to join is worth a retry after `net-ctl.sh wifi ap+sta`.
+  AP on `uap0` gets its own MAC address and follows the channel the station
+  associated on, so `channel` above only applies to plain `ap`. The hotspot is a
+  shared network of its own (192.168.4.0/24), NATed to the uplink, so USB and
+  hotspot clients do not share a broadcast domain. Both interfaces share the
+  same key table, so a client that keeps failing to join is worth a retry after
+  `net-ctl.sh wifi ap+sta`.
 
   `ap` and `ap+sta` reload the wcn36xx driver before the interface is brought
   up (`reload_wcn36xx` in `net-ctl.sh`). A BSS created on a firmware that came
-  up with the boot never starts beaconing: hostapd still reports `AP-ENABLED`,
-  but no client sees the SSID, and stopping hostapd later fails with
+  up with the boot never starts beaconing: the NM hotspot still reports the AP
+  as active, but no client sees the SSID, and tearing it down later fails with
   `hal_delete_bss failed`. The reload costs a few seconds and is what makes the
   hotspot work reliably on the first boot.
 
@@ -219,29 +223,30 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
 
   | command | effect |
   | --- | --- |
-  | `net-ctl.sh wifi ap` | hotspot only: `hostapd` on `wlan0` with the configured channel |
+  | `net-ctl.sh wifi ap` | hotspot only: the `hotspot` connection on `wlan0` with the configured channel |
   | `net-ctl.sh wifi sta` | uplink only: `wlan0` associates with `STA_SSID` and gets an address by DHCP |
-  | `net-ctl.sh wifi ap+sta` | both on the single radio: the hotspot is created on `uap0`, follows the station's channel and is bridged into `br0` |
+  | `net-ctl.sh wifi ap+sta` | both on the single radio: the hotspot is created on `uap0`, follows the station's channel and is NATed to the uplink |
   | `net-ctl.sh wifi off` | stops hotspot and uplink and blocks the radio (details below) |
   | `net-ctl.sh set-ap <ssid> <password> [channel]` | new hotspot settings, applied at once unless Wi-Fi is off |
   | `net-ctl.sh set-sta <ssid> <password>` | new uplink credentials, applied at once in `sta` and `ap+sta` mode |
-  | `net-ctl.sh usb lan` | `usb0` is a port of `br0`: the host gets an address from the stick and reaches it at `192.168.5.1` |
-  | `net-ctl.sh usb wan` | `usb0` is an uplink: the stick gets an address from the host by DHCP and NATs its clients to it |
-  | `net-ctl.sh lte on\|off` | starts or stops `lte-connect.service`; `off` also ends the data call, clears `wwan0` and its NAT rule |
+  | `net-ctl.sh usb lan` | the `usb` connection shares `192.168.5.1/24`: the host gets an address from the stick and reaches it at `192.168.5.1` |
+  | `net-ctl.sh usb wan` | the `usb-wan` connection makes `usb0` an uplink: the stick gets an address from the host by DHCP and NATs its clients to it |
+  | `net-ctl.sh lte on\|off` | activates or deactivates the `lte` connection; `off` also ends the data call and clears `wwan0` |
   | `net-ctl.sh set-apn [apn]` | stores the APN and reconnects when LTE is on |
   | `net-ctl.sh status` | shows the modes, the interfaces and the modem state (operator, network, signal, IMEI, SIM, data call) |
 
   `net-ctl.sh` re-executes itself through `sudo` when started as a normal user,
   so no full path and no manual `sudo` are needed. The same applies to
-  `lte-connect.sh` and `zram-setup.sh`, which are started by systemd as root.
+  `zram-setup.sh`, which is started by systemd as root.
 
 - LTE
 
-  The data call is made by ModemManager: `lte-connect.service` asks it to
-  connect (`mmcli --simple-connect`) and applies the address of the connected
-  bearer to `wwan0` with route metric 300, plus the NAT rule for the clients of
-  `br0`. `net-ctl.sh lte on\|off` and `set-apn` drive that service, and
-  `net-ctl.sh status` reports operator, network, signal and the call.
+  The data call is made by ModemManager: NetworkManager's `lte` connection
+  (type `gsm`) asks it to connect, applies the address of the connected bearer
+  to `wwan0` with route metric 300, and NATs the shared networks to it.
+  `net-ctl.sh lte on\|off` and `set-apn` activate and deactivate that
+  connection, and `net-ctl.sh status` reports operator, network, signal and
+  the call.
 
   ModemManager is the only user of the modem's QMI port on purpose. The UFI001C
   modem firmware only passes IP packets for a data call whose WDS client was
@@ -285,13 +290,13 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   (`hal_delete_bss ... err=16`, `hal_delete_sta_self response failed err=7`),
   and `iw dev uap0 del` on such a firmware hangs inside the driver — which is
   what an earlier `wifi off` did. If the hotspot ever stops beaconing after a
-  manual `systemctl stop hostapd`, run `net-ctl.sh wifi ap+sta` again.
+  manual `nmcli connection down hotspot`, run `net-ctl.sh wifi ap+sta` again.
 
-  `wifi off` stops hostapd and wpa_supplicant, removes `uap0`, drops the
-  station's networkd profile and the wlan0 NAT rule, brings `wlan0` down,
-  soft-blocks the radio through rfkill and saves `WIFI_MODE='off'`, so the
-  device comes up with Wi-Fi off after a reboot. Any `wifi ap|sta|ap+sta`
-  unblocks it again.
+  `wifi off` deactivates the hotspot and station connections — reloading the
+  wcn36xx driver first when an AP was running, because a firmware whose BSS
+  delete already failed hangs on interface removal — and then soft-blocks the
+  radio through rfkill and saves `WIFI_MODE='off'`, so the device comes up with
+  Wi-Fi off after a reboot. Any `wifi ap|sta|ap+sta` unblocks it again.
 
 - Default user
   
