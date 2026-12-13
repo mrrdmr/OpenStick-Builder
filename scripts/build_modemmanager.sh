@@ -71,9 +71,8 @@ mkdir -p "${BUILD}/src" "${DIST}/usr/sbin"
 
 wget -O "${BUILD}/ModemManager.tar.xz" "${MM_URL}"
 echo "${MM_SHA256}  ${BUILD}/ModemManager.tar.xz" | sha256sum -c -
-# The Debian orig tarball unpacks to modemmanager-<version>/, the release tarball
-# to ModemManager-<version>/; --transform copes with both.
-tar --transform 's|^[^/]*$||;s|^[^/]*/||' -xJf "${BUILD}/ModemManager.tar.xz" -C "${BUILD}/src"
+# Both tarballs unpack to a single top-level directory, whatever its name is
+tar -xJf "${BUILD}/ModemManager.tar.xz" -C "${BUILD}/src" --strip-components=1
 
 # The UFI001C firmware stops answering QMI while a preferred-networks request is
 # outstanding (see the patch for details)
