@@ -89,10 +89,10 @@ fi
 cp -a scripts/msm-firmware-loader.sh "${CHROOT}/usr/sbin/"
 chmod +x "${CHROOT}/usr/sbin/msm-firmware-loader.sh"
 
-# Enable board-specific services if present in configs/system
+# Enable board-specific services without entering chroot (avoids /proc warning)
 for svc in msm-firmware-loader.service usbgadget.service usb-gadget.service; do
     if [ -f "${CHROOT}/etc/systemd/system/${svc}" ]; then
-        chroot "${CHROOT}" ${QEMU} systemctl enable "${svc}"
+        systemctl --root="${CHROOT}" enable "${svc}"
     fi
 done
 
