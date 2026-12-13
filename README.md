@@ -184,10 +184,10 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   | password | 12345678 |
   | channel | 6 |
 
-  `wifi ap+sta` is best effort: the wcn36xx backend serves both roles on one
-  radio and one channel, and in practice a client can authenticate and then never
-  finish association. Use `wifi ap` for a hotspot that clients can actually join,
-  and take the uplink from USB (`usb wan`) or LTE instead.
+  `wifi ap+sta` runs the hotspot and the uplink on the single wcn36xx radio: the
+  AP follows the channel the station associated on, so `channel` above only
+  applies to plain `ap`. Both interfaces share the same key table, so a client
+  that keeps failing to join is worth a retry after `net-ctl.sh wifi ap+sta`.
 
   change these on the device instead of editing the image
   ```shell

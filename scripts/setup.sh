@@ -304,6 +304,10 @@ if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/de
     exec sudo -n "$0" "$@"
 fi
 
+# br0 clients (Wi-Fi AP, USB LAN) need IPv4 forwarding to reach the uplink; without
+# it they get a DHCP lease and then no route at all.
+sysctl -q -w net.ipv4.ip_forward=1 2>/dev/null || echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null || true
+
 CONF_FILE="/etc/net-ctl.conf"
 
 # QMI transport: qcom bam-dmux exposes the modem as /dev/wwan0qmi0, while QRTR is
@@ -490,10 +494,8 @@ apply_wifi() {
             ;;
         ap+sta)
             wait_for_ifaces || { echo "Wi-Fi: AP+STA mode not applied, wlan0 is unavailable" >&2; return 1; }
-            # wcn36xx has a single radio: the AP follows the STA channel and both
-            # interfaces share the firmware queues. Clients may authenticate and then
-            # never finish association, in which case plain 'wifi ap' has to be used.
-            echo "Wi-Fi: AP+STA shares one radio, use 'wifi ap' if clients fail to associate" >&2
+            # wcn36xx runs both roles on one radio, so the AP has to follow the STA
+            # channel; the channel from the config is ignored in this mode.
             cleanup_wifi
             enable_sta_network
             systemctl start wpa_supplicant@wlan0 || true
@@ -783,6 +785,10 @@ EOF
 systemctl enable zram-swap.service
 
 mkdir -p /etc/sysctl.d
+cat << 'EOF' > /etc/sysctl.d/99-net-ctl.conf
+net.ipv4.ip_forward=1
+EOF
+
 cat << 'EOF' > /etc/sysctl.d/99-zram.conf
 vm.swappiness=100
 vm.page-cluster=0
