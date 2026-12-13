@@ -204,6 +204,20 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   manual `sudo` are needed. The same applies to `qmi-connect.sh` and
   `zram-setup.sh`, which are started by systemd as root.
 
+- LTE
+
+  `qmi-connect.sh` brings the PDP context up on `/dev/wwan0qmi0`, keeps the
+  client alive with `--wds-follow-network` (a short-lived `qmicli` tears the
+  call down the moment it exits) and puts the lease from
+  `--wds-get-current-settings` on `wwan0`.
+
+  Known limitation on this kernel: the call reaches `connected` and `wwan0`
+  gets an IPv4 address, but nothing comes back — `dmesg` shows
+  `bam_dmux: RX watchdog: quiesced (rx=held, ring disarmed)` and the interface
+  stays at `rx_packets=0`. Transmission works, the downlink does not, so use
+  Wi-Fi (`wifi sta` / `ap+sta`) or USB (`usb wan`) as the uplink until the
+  bam-dmux receive path is fixed.
+
 - Default user
   
   | | |

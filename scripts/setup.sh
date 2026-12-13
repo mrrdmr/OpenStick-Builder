@@ -202,7 +202,6 @@ cat << 'EOF' > /usr/local/bin/qmi-connect.sh
 #!/bin/sh
 CONF_FILE="/etc/net-ctl.conf"
 IFACE="wwan0"
-PDH_FILE="/run/qmi-pdh"
 
 [ -f "$CONF_FILE" ] && . "$CONF_FILE"
 APN="${MODEM_APN:-}"
@@ -228,6 +227,55 @@ iptables -t nat -C POSTROUTING -o "$IFACE" -j MASQUERADE 2>/dev/null || \
     iptables -t nat -A POSTROUTING -o "$IFACE" -j MASQUERADE
 
 RAW_IP_DONE=0
+FOLLOW_PID=
+
+# Start the call through a long-lived client: without --wds-follow-network the
+# PDP context is torn down as soon as qmicli exits, which is why the modem showed
+# "connected" for a second and then dropped back to "disconnected".
+start_call() {
+    if [ -n "$APN" ]; then
+        ARG="apn='${APN}',ip-type=4"
+    else
+        ARG="ip-type=4"
+    fi
+    qmicli -d "$DEV" --wds-start-network="$ARG" --wds-follow-network \
+        --client-no-release-cid > /run/qmi-follow.log 2>&1 &
+    FOLLOW_PID=$!
+    echo "$FOLLOW_PID" > /run/qmi-follow.pid
+}
+
+# The address is only known once the call is up, so read it back from WDS and put
+# it on the bam-dmux netdev ourselves (there is no DHCP server on this link).
+apply_settings() {
+    SET=$(qmicli -d "$DEV" --wds-get-current-settings 2>/dev/null) || return 1
+    ADDR=$(printf '%s\n' "$SET" | sed -n 's/.*IPv4 address: *\([0-9.]*\).*/\1/p' | head -1)
+    MASK=$(printf '%s\n' "$SET" | sed -n 's/.*IPv4 subnet mask: *\([0-9.]*\).*/\1/p' | head -1)
+    GW=$(printf '%s\n' "$SET" | sed -n 's/.*IPv4 gateway address: *\([0-9.]*\).*/\1/p' | head -1)
+    MTU=$(printf '%s\n' "$SET" | sed -n 's/.*IPv4 MTU: *\([0-9]*\).*/\1/p' | head -1)
+    [ -n "$ADDR" ] && [ -n "$GW" ] || return 1
+    case "$MASK" in
+        255.255.255.252) PREFIX=30 ;;
+        255.255.255.248) PREFIX=29 ;;
+        255.255.255.240) PREFIX=28 ;;
+        255.255.255.224) PREFIX=27 ;;
+        255.255.255.192) PREFIX=26 ;;
+        255.255.255.128) PREFIX=25 ;;
+        255.255.255.0)   PREFIX=24 ;;
+        *)               PREFIX=24 ;;
+    esac
+    ip addr replace "$ADDR/$PREFIX" dev "$IFACE" 2>/dev/null || \
+        ip addr add "$ADDR/$PREFIX" dev "$IFACE" 2>/dev/null || true
+    ip link set "$IFACE" up 2>/dev/null || true
+    ip route replace default via "$GW" dev "$IFACE" metric 300 2>/dev/null || true
+    case "$MTU" in
+        ''|*[!0-9]*) MTU="" ;;
+    esac
+    if [ -n "$MTU" ] && [ "$MTU" -gt 576 ]; then
+        ip link set "$IFACE" mtu "$MTU" 2>/dev/null || true
+    fi
+    echo "LTE: data call up, $ADDR/$PREFIX via $GW"
+    return 0
+}
 
 while true; do
     DEV=$(qmi_dev)
@@ -254,22 +302,15 @@ while true; do
         continue
     fi
 
-    if qmicli -d qrtr://0 --nas-get-serving-system >/dev/null 2>&1; then
-        STATUS=$(qmicli -d qrtr://0 --wds-get-packet-service-status 2>/dev/null | grep -o "connected" || true)
-        if [ "$STATUS" != "connected" ]; then
+    if [ -z "$FOLLOW_PID" ] || ! kill -0 "$FOLLOW_PID" 2>/dev/null; then
+        if qmicli -d "$DEV" --nas-get-serving-system >/dev/null 2>&1; then
             echo "Starting QMI network..."
-            if [ -n "$APN" ]; then
-                OUT=$(qmicli -d qrtr://0 --wds-start-network="apn='${APN}',ip-type=4" --client-no-release-cid 2>/dev/null || true)
-            else
-                OUT=$(qmicli -d qrtr://0 --wds-start-network="ip-type=4" --client-no-release-cid 2>/dev/null || true)
-            fi
-            PDH=$(printf '%s\n' "$OUT" | awk -F"'" '/Packet data handle:/ {print $2}')
-            [ -n "$PDH" ] && echo "$PDH" > "$PDH_FILE"
-            sleep 2
+            start_call
+            sleep 3
         fi
-        ip link set "$IFACE" up 2>/dev/null || true
-        networkctl reconfigure "$IFACE" >/dev/null 2>&1 || true
     fi
+
+    apply_settings || true
     sleep 10
 done
 EOF
@@ -457,6 +498,25 @@ NET
     networkctl reconfigure wlan0 2>/dev/null || true
 }
 
+# networkd can run its first DHCP attempt before wpa_supplicant finished the
+# association, leaving wlan0 without a lease while the AP is already up. Nudge
+# it once and wait, otherwise the hotspot has no uplink after a reboot.
+wait_sta_address() {
+    i=0
+    while [ "$i" -lt 20 ]; do
+        if ip -4 -o addr show dev wlan0 scope global 2>/dev/null | grep -q 'inet '; then
+            return 0
+        fi
+        if [ "$i" -eq 4 ]; then
+            networkctl reconfigure wlan0 >/dev/null 2>&1 || true
+        fi
+        sleep 1
+        i=$((i + 1))
+    done
+    echo "Warning: wlan0 has no IPv4 lease, the uplink may be unusable" >&2
+    return 1
+}
+
 apply_wifi() {
     MODE="$1"
     write_wifi_configs
@@ -490,6 +550,7 @@ apply_wifi() {
             systemctl start wpa_supplicant@wlan0 || true
             WIFI_MODE="sta"
             save_config
+            wait_sta_address || true
             echo "Wi-Fi: STA mode (connecting to ${STA_SSID})"
             ;;
         ap+sta)
@@ -514,6 +575,8 @@ apply_wifi() {
                 echo "Warning: STA channel '${CHAN:-none}' unsupported for 2.4GHz AP, using channel ${WIFI_CHANNEL}"
                 CHAN="${WIFI_CHANNEL}"
             fi
+
+            wait_sta_address || true
 
             iw dev wlan0 interface add uap0 type __ap || { echo "Wi-Fi: could not create uap0" >&2; return 1; }
             # wlan0 already carries a 02: address, so rewriting the first octet kept
