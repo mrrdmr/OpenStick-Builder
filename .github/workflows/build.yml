@@ -24,6 +24,9 @@ jobs:
       - name: Create rootfs
         run: sudo sh -e scripts/debootstrap.sh
 
+      - name: Build ModemManager (patched for the UFI001C modem)
+        run: sudo sh -e scripts/build_modemmanager.sh
+
       - name: Build gadget-tool
         run: sudo sh -e scripts/build_gt.sh
 

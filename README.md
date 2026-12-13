@@ -227,20 +227,42 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   | `net-ctl.sh set-sta <ssid> <password>` | new uplink credentials, applied at once in `sta` and `ap+sta` mode |
   | `net-ctl.sh usb lan` | `usb0` is a port of `br0`: the host gets an address from the stick and reaches it at `192.168.5.1` |
   | `net-ctl.sh usb wan` | `usb0` is an uplink: the stick gets an address from the host by DHCP and NATs its clients to it |
-  | `net-ctl.sh lte on\|off` | starts or stops `qmi-connect.service`; `off` also clears `wwan0` and its NAT rule |
+  | `net-ctl.sh lte on\|off` | starts or stops `lte-connect.service`; `off` also ends the data call, clears `wwan0` and its NAT rule |
   | `net-ctl.sh set-apn [apn]` | stores the APN and reconnects when LTE is on |
-  | `net-ctl.sh status` | shows the modes, the interfaces and the modem state (operating mode, IMEI, SIM, connection status) |
+  | `net-ctl.sh status` | shows the modes, the interfaces and the modem state (operator, network, signal, IMEI, SIM, data call) |
 
   `net-ctl.sh` re-executes itself through `sudo` when started as a normal user,
   so no full path and no manual `sudo` are needed. The same applies to
-  `qmi-connect.sh` and `zram-setup.sh`, which are started by systemd as root.
+  `lte-connect.sh` and `zram-setup.sh`, which are started by systemd as root.
 
 - LTE
 
-  `qmi-connect.sh` brings the PDP context up on `/dev/wwan0qmi0`, keeps the
-  client alive with `--wds-follow-network` (a short-lived `qmicli` tears the
-  call down the moment it exits) and puts the lease from
-  `--wds-get-current-settings` on `wwan0`.
+  The data call is made by ModemManager: `lte-connect.service` asks it to
+  connect (`mmcli --simple-connect`) and applies the address of the connected
+  bearer to `wwan0` with route metric 300, plus the NAT rule for the clients of
+  `br0`. `net-ctl.sh lte on\|off` and `set-apn` drive that service, and
+  `net-ctl.sh status` reports operator, network, signal and the call.
+
+  ModemManager is the only user of the modem's QMI port on purpose. The UFI001C
+  modem firmware only passes IP packets for a data call whose WDS client was
+  bound to the data port (`a2-mux-rmnet0`) with the link layer set to raw-ip
+  before the call started. qmicli cannot combine that binding with
+  `--wds-start-network` in one process, so a call made with qmicli comes up,
+  gets an address and passes no data at all. ModemManager does the binding
+  itself; keeping the port to a single reader also avoids two clients taking
+  each other's replies.
+
+  The distro package is used as-is for its data files (udev rules, D-Bus
+  policy, mmcli) but its daemon is replaced during the build by a patched
+  cross-compile: [`scripts/build_modemmanager.sh`](scripts/build_modemmanager.sh)
+  applies
+  [`scripts/patches/modemmanager-1.24.0-skip-preferred-networks.patch`](scripts/patches/modemmanager-1.24.0-skip-preferred-networks.patch).
+  The modem firmware never answers the NAS "Get Preferred Networks" request
+  that ModemManager sends while loading the SIM, and while that request is
+  outstanding it stops answering every other QMI request as well, so an
+  unpatched ModemManager marks the modem invalid a few seconds after start.
+  The patch leaves the preferred-networks feature reported as unsupported,
+  the way other plugins already do.
 
   The udev rule `/etc/udev/rules.d/50-bam-dmux-a2.rules` pins
   `power/control=on` on `4080000.remoteproc:bam-dmux`. Without it the driver
@@ -253,13 +275,6 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   armed: `rx_tearing_down=0`, 32 slots submitted, `pc_state=1`,
   `pm_suspend_attempts=0`.
 
-  Known limitation on this kernel: even with the ring armed, the PDP context
-  reaches `connected` and `wwan0` gets an IPv4 address, but the modem reports
-  `TX packets OK: 0` / `RX packets OK: 0` and `wwan0` stays at `rx_packets=0`.
-  Transmission is handed to the BAM (`tx_submit_ok`/`tx_complete` grow, no
-  deferred or dropped packets), QMI and AT both answer, yet no IP packet
-  crosses the modem in either direction. Use Wi-Fi (`wifi sta` / `ap+sta`) or
-  USB (`usb wan`) as the uplink until the modem data path is understood.
 
 - Hotspot up but no client can join
 

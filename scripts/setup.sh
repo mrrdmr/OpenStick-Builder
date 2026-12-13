@@ -48,8 +48,8 @@ apt-get install -qqy --no-install-recommends \
     iw \
     kmod \
     libconfig11 \
-    libqmi-utils \
     locales \
+    modemmanager \
     procps \
     qrtr-tools \
     rmtfs \
@@ -94,7 +94,7 @@ RuntimeMaxUse=12M
 EOF
 
 # ==============================================================================
-# 4. Network bridge br0 (192.168.5.1/24), usb0 and wwan0 DHCP
+# 4. Network bridge br0 (192.168.5.1/24) and usb0
 # ==============================================================================
 mkdir -p /etc/systemd/network
 
@@ -122,16 +122,8 @@ Name=usb0
 Bridge=br0
 EOF
 
-cat << 'EOF' > /etc/systemd/network/30-wwan0.network
-[Match]
-Name=wwan0
-
-[Network]
-DHCP=ipv4
-
-[DHCPv4]
-RouteMetric=300
-EOF
+# wwan0 gets no .network file: the LTE link has no DHCP server. lte-connect.sh
+# applies the address of the connected bearer to it with route metric 300.
 
 systemctl enable systemd-networkd
 
@@ -210,133 +202,178 @@ cat << 'UDEV_A2' > /etc/udev/rules.d/50-bam-dmux-a2.rules
 SUBSYSTEM=="platform", KERNEL=="4080000.remoteproc:bam-dmux", ATTR{power/control}="on"
 UDEV_A2
 
-cat << 'EOF' > /usr/local/bin/qmi-connect.sh
-#!/bin/sh
+# ModemManager is the only user of the modem's QMI port: it makes the data call
+# (see lte-connect.sh), and nothing else may open the port while it runs, or the
+# two readers take each other's replies. The unit ships with the package, masked
+# or not; make sure it is enabled.
+systemctl unmask ModemManager.service 2>/dev/null || true
+systemctl enable ModemManager.service
+
+cat << 'EOF' > /usr/local/bin/lte-connect.sh
+#!/bin/sh -e
+# LTE uplink through ModemManager; started by net-ctl.sh (net-ctl.service).
+#
+# The data call has to be set up by ModemManager. On this modem (UFI001C,
+# firmware UFI001CT 20211106) IP packets only pass for a WDS client that was
+# bound to the data port (a2-mux-rmnet0) before the call was started, with the
+# link layer set to raw-ip. qmicli cannot combine --wds-bind-data-port with
+# --wds-start-network, so a call made with qmicli comes up, gets an address and
+# passes no data at all. ModemManager does both.
+#
+# ModemManager does not configure the interface itself (it leaves that to a
+# network manager), so the address of the connected bearer is applied to wwan0
+# here. There is no DHCP server on this link.
+
 CONF_FILE="/etc/net-ctl.conf"
 IFACE="wwan0"
+ROUTE_METRIC=300
 
 [ -f "$CONF_FILE" ] && . "$CONF_FILE"
 APN="${MODEM_APN:-}"
 
-if [ "${LTE_MODE:-on}" = "off" ]; then
-    exit 0
-fi
+# Value of one "key : value" line from `mmcli -K`; empty when unknown
+mm_value() {
+    KEY="$1"
+    shift
+    mmcli "$@" -K 2>/dev/null | awk -F ' *: *' -v k="$KEY" '$1 == k { print $2; exit }'
+}
 
-# QMI transport: qcom bam-dmux exposes the modem as /dev/wwan0qmi0, while QRTR is
-# only used on kernels that route QMI over the smd/qrtr bus. Pick whichever exists,
-# a missing node is normal right after an SSR.
-qmi_dev() {
-    for d in /dev/wwan0qmi0 /dev/wwan0qmi1; do
-        if [ -c "$d" ]; then
-            printf '%s' "$d"
+# Index of the first modem ModemManager lists, or nothing. The index is looked up
+# again on every round: after a modem restart the old path is no longer valid.
+find_modem() {
+    mmcli -L 2>/dev/null | grep -oE '/Modem/[0-9]+' | head -n 1 | cut -d/ -f3
+}
+
+# Bearers of a modem as bearer numbers. mmcli 1.24 has no --list-bearers; the
+# modem object lists the bearer paths, one per "value[n]" key.
+modem_bearers() {
+    N=$(mm_value modem.generic.bearers.length -m "$1")
+    i=1
+    while [ "$i" -le "${N:-0}" ] 2>/dev/null; do
+        mm_value "modem.generic.bearers.value[$i]" -m "$1" | grep -o '[0-9]*$'
+        i=$((i + 1))
+    done
+}
+
+# Bearer that already carries the data call, or nothing
+connected_bearer() {
+    for b in $(modem_bearers "$1"); do
+        if [ "$(mm_value bearer.status.connected -b "$b")" = "yes" ]; then
+            echo "$b"
             return 0
         fi
     done
-    printf '%s' "qrtr://0"
+    return 1
 }
 
-iptables -t nat -C POSTROUTING -o "$IFACE" -j MASQUERADE 2>/dev/null || \
-    iptables -t nat -A POSTROUTING -o "$IFACE" -j MASQUERADE
-
-RAW_IP_DONE=0
-FOLLOW_PID=
-
-# Start the call through a long-lived client: without --wds-follow-network the
-# PDP context is torn down as soon as qmicli exits, which is why the modem showed
-# "connected" for a second and then dropped back to "disconnected".
 start_call() {
+    # apn= (empty) lets the network choose the APN, the "automatic" setting
     if [ -n "$APN" ]; then
-        ARG="apn='${APN}',ip-type=4"
+        PROPS="apn=${APN},ip-type=ipv4"
     else
-        ARG="ip-type=4"
+        PROPS="apn=,ip-type=ipv4"
     fi
-    qmicli -d "$DEV" --wds-start-network="$ARG" --wds-follow-network \
-        --client-no-release-cid > /run/qmi-follow.log 2>&1 &
-    FOLLOW_PID=$!
-    echo "$FOLLOW_PID" > /run/qmi-follow.pid
+    mmcli -m "$1" --simple-connect="$PROPS" 2>/dev/null | sed -n 's|.*[/]Bearer[/]\([0-9]\+\).*|\1|p'
 }
 
-# The address is only known once the call is up, so read it back from WDS and put
-# it on the bam-dmux netdev ourselves (there is no DHCP server on this link).
 apply_settings() {
-    SET=$(qmicli -d "$DEV" --wds-get-current-settings 2>/dev/null) || return 1
-    ADDR=$(printf '%s\n' "$SET" | sed -n 's/.*IPv4 address: *\([0-9.]*\).*/\1/p' | head -1)
-    MASK=$(printf '%s\n' "$SET" | sed -n 's/.*IPv4 subnet mask: *\([0-9.]*\).*/\1/p' | head -1)
-    GW=$(printf '%s\n' "$SET" | sed -n 's/.*IPv4 gateway address: *\([0-9.]*\).*/\1/p' | head -1)
-    MTU=$(printf '%s\n' "$SET" | sed -n 's/.*IPv4 MTU: *\([0-9]*\).*/\1/p' | head -1)
-    [ -n "$ADDR" ] && [ -n "$GW" ] || return 1
-    case "$MASK" in
-        255.255.255.252) PREFIX=30 ;;
-        255.255.255.248) PREFIX=29 ;;
-        255.255.255.240) PREFIX=28 ;;
-        255.255.255.224) PREFIX=27 ;;
-        255.255.255.192) PREFIX=26 ;;
-        255.255.255.128) PREFIX=25 ;;
-        255.255.255.0)   PREFIX=24 ;;
-        *)               PREFIX=24 ;;
-    esac
+    ADDR=$(mm_value bearer.ipv4-config.address -b "$1")
+    PREFIX=$(mm_value bearer.ipv4-config.prefix -b "$1")
+    GW=$(mm_value bearer.ipv4-config.gateway -b "$1")
+    MTU=$(mm_value bearer.ipv4-config.mtu -b "$1")
+    [ -n "$ADDR" ] && [ -n "$PREFIX" ] && [ -n "$GW" ] || return 1
+    case "$PREFIX" in ''|*[!0-9]*) return 1 ;; esac
+
+    ip link set "$IFACE" up 2>/dev/null || true
+    # Drop an address left from a previous call; the new call may get another one
+    for old in $(ip -4 -o addr show dev "$IFACE" scope global 2>/dev/null | awk '{print $4}'); do
+        [ "$old" = "$ADDR/$PREFIX" ] || ip addr del "$old" dev "$IFACE" 2>/dev/null || true
+    done
     ip addr replace "$ADDR/$PREFIX" dev "$IFACE" 2>/dev/null || \
         ip addr add "$ADDR/$PREFIX" dev "$IFACE" 2>/dev/null || true
-    ip link set "$IFACE" up 2>/dev/null || true
-    ip route replace default via "$GW" dev "$IFACE" metric 300 2>/dev/null || true
+    ip route replace default via "$GW" dev "$IFACE" metric "$ROUTE_METRIC" 2>/dev/null || true
     case "$MTU" in
-        ''|*[!0-9]*) MTU="" ;;
+        ''|*[!0-9]*) ;;
+        *) [ "$MTU" -gt 576 ] && ip link set "$IFACE" mtu "$MTU" 2>/dev/null || true ;;
     esac
-    if [ -n "$MTU" ] && [ "$MTU" -gt 576 ]; then
-        ip link set "$IFACE" mtu "$MTU" 2>/dev/null || true
+    iptables -t nat -C POSTROUTING -o "$IFACE" -j MASQUERADE 2>/dev/null || \
+        iptables -t nat -A POSTROUTING -o "$IFACE" -j MASQUERADE
+    STATE="up $ADDR/$PREFIX via $GW"
+    if [ "$(cat /run/lte-connect.state 2>/dev/null)" != "$STATE" ]; then
+        echo "$STATE" > /run/lte-connect.state
+        echo "LTE: data call up, $ADDR/$PREFIX via $GW"
     fi
-    echo "LTE: data call up, $ADDR/$PREFIX via $GW"
     return 0
 }
 
+# Called by the unit's ExecStop: end the call and leave nothing behind
+stop_call() {
+    MODEM=$(find_modem)
+    [ -n "$MODEM" ] && mmcli -m "$MODEM" --simple-disconnect >/dev/null 2>&1 || true
+    rm -f /run/lte-connect.state
+    ip addr flush dev "$IFACE" 2>/dev/null || true
+    ip link set "$IFACE" down 2>/dev/null || true
+    while iptables -t nat -C POSTROUTING -o "$IFACE" -j MASQUERADE 2>/dev/null; do
+        iptables -t nat -D POSTROUTING -o "$IFACE" -j MASQUERADE
+    done
+    echo "LTE: data call stopped"
+}
+
+if [ "${1:-}" = "--stop" ]; then
+    stop_call
+    exit 0
+fi
+
+MODEM=
+BEARER=
+FAILS=0
 while true; do
-    DEV=$(qmi_dev)
-
-    # The modem firmware returns from an SSR in 'shutting-down' and only accepts
-    # NAS/WDS requests once it is back online, so nudge it every cycle.
-    MODE=$(qmicli -d "$DEV" --dms-get-operating-mode 2>/dev/null | sed -n "s/.*Mode: '\([^']*\)'.*/\1/p" || true)
-    if [ -n "$MODE" ] && [ "$MODE" != "online" ]; then
-        qmicli -d "$DEV" --dms-set-operating-mode=online >/dev/null 2>&1 || true
-    fi
-
-    if [ "$RAW_IP_DONE" -eq 0 ] && [ -d "/sys/class/net/${IFACE}" ]; then
-        if [ -f "/sys/class/net/${IFACE}/qmi/raw_ip" ]; then
-            ip link set "$IFACE" down 2>/dev/null || true
-            echo Y > "/sys/class/net/${IFACE}/qmi/raw_ip" 2>/dev/null || true
+    # ModemManager starts in the background and needs some seconds to initialise
+    # the modem, so it is normal for the first rounds to find nothing
+    if [ -z "$MODEM" ] || ! mmcli -m "$MODEM" >/dev/null 2>&1; then
+        MODEM=$(find_modem)
+        BEARER=
+        if [ -z "$MODEM" ]; then
+            sleep 5
+            continue
         fi
-        ip link set "$IFACE" up 2>/dev/null || true
-        RAW_IP_DONE=1
+        [ "$FAILS" -eq 0 ] && echo "ModemManager: modem $MODEM available"
     fi
 
-    # Fast check: skip QMI IPC calls if wwan0 already holds a global IPv4 lease
-    if ip -4 -o addr show dev "$IFACE" scope global 2>/dev/null | grep -q 'inet '; then
-        sleep 20
-        continue
-    fi
-
-    if [ -z "$FOLLOW_PID" ] || ! kill -0 "$FOLLOW_PID" 2>/dev/null; then
-        if qmicli -d "$DEV" --nas-get-serving-system >/dev/null 2>&1; then
-            echo "Starting QMI network..."
-            start_call
-            sleep 3
+    if [ -z "$BEARER" ] || [ "$(mm_value bearer.status.connected -b "$BEARER")" != "yes" ]; then
+        # A call left up by a previous run of this service is reused
+        BEARER=$(connected_bearer "$MODEM" || true)
+        if [ -z "$BEARER" ]; then
+            BEARER=$(start_call "$MODEM")
         fi
+        if [ -z "$BEARER" ]; then
+            FAILS=$((FAILS + 1))
+            [ "$FAILS" -eq 1 ] && echo "LTE: no data call yet (no network, SIM or signal?), retrying" >&2
+            sleep 15
+            continue
+        fi
+        FAILS=0
+        sleep 2
     fi
 
-    apply_settings || true
+    apply_settings "$BEARER" || true
     sleep 10
 done
 EOF
-chmod +x /usr/local/bin/qmi-connect.sh
+chmod +x /usr/local/bin/lte-connect.sh
 
-cat << 'EOF' > /etc/systemd/system/qmi-connect.service
+cat << 'EOF' > /etc/systemd/system/lte-connect.service
 [Unit]
-Description=Lightweight QMI Modem Auto-Connect
-After=rmtfs.service qrtr-ns.service systemd-networkd.service
-Wants=rmtfs.service qrtr-ns.service
+Description=LTE Data Call through ModemManager
+# net-ctl.service is not listed on purpose: it starts this unit itself, and a
+# start ordered after it would wait for net-ctl.service to finish, i.e. itself.
+After=ModemManager.service systemd-networkd.service
+Wants=ModemManager.service
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/qmi-connect.sh
+ExecStart=/usr/local/bin/lte-connect.sh
+ExecStop=/usr/local/bin/lte-connect.sh --stop
 Restart=always
 RestartSec=5
 
@@ -344,8 +381,8 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
 
-# Managed by net-ctl.service on boot
-systemctl disable qmi-connect.service 2>/dev/null || true
+# Started and stopped by net-ctl.sh (LTE_MODE in /etc/net-ctl.conf)
+systemctl disable lte-connect.service 2>/dev/null || true
 
 cat << 'EOF' > /usr/local/bin/net-ctl.sh
 #!/bin/sh -e
@@ -363,17 +400,17 @@ sysctl -q -w net.ipv4.ip_forward=1 2>/dev/null || echo 1 > /proc/sys/net/ipv4/ip
 
 CONF_FILE="/etc/net-ctl.conf"
 
-# QMI transport: qcom bam-dmux exposes the modem as /dev/wwan0qmi0, while QRTR is
-# only used on kernels that route QMI over the smd/qrtr bus. Pick whichever exists,
-# a missing node is normal right after an SSR.
-qmi_dev() {
-    for d in /dev/wwan0qmi0 /dev/wwan0qmi1; do
-        if [ -c "$d" ]; then
-            printf '%s' "$d"
-            return 0
-        fi
-    done
-    printf '%s' "qrtr://0"
+# The modem is driven by ModemManager only (mmcli): nothing else may open the
+# QMI port while it runs. Index of the first modem it lists, or nothing.
+find_modem() {
+    mmcli -L 2>/dev/null | grep -oE '/Modem/[0-9]+' | head -n 1 | cut -d/ -f3
+}
+
+# Value of one "key : value" line from `mmcli -K`; empty when unknown
+mm_value() {
+    KEY="$1"
+    shift
+    mmcli "$@" -K 2>/dev/null | awk -F ' *: *' -v k="$KEY" '$1 == k { print $2; exit }'
 }
 
 # Defaults if config is missing
@@ -716,23 +753,15 @@ apply_lte() {
         on)
             LTE_MODE="on"
             save_config
-            systemctl restart qmi-connect.service
+            # A restart ends a call that is already up, so a changed APN is used
+            systemctl restart lte-connect.service
             echo "LTE: ON (APN: ${MODEM_APN:-auto})"
             ;;
         off)
             LTE_MODE="off"
             save_config
-            systemctl stop qmi-connect.service 2>/dev/null || true
-            if [ -f /run/qmi-pdh ]; then
-                PDH=$(cat /run/qmi-pdh 2>/dev/null || true)
-                [ -n "$PDH" ] && qmicli -d "$(qmi_dev)" --wds-stop-network="$PDH" >/dev/null 2>&1 || true
-                rm -f /run/qmi-pdh
-            fi
-            ip addr flush dev wwan0 2>/dev/null || true
-            ip link set wwan0 down 2>/dev/null || true
-            while iptables -t nat -C POSTROUTING -o wwan0 -j MASQUERADE 2>/dev/null; do
-                iptables -t nat -D POSTROUTING -o wwan0 -j MASQUERADE
-            done
+            # The service's ExecStop ends the call and clears wwan0 and its NAT rule
+            systemctl stop lte-connect.service 2>/dev/null || true
             echo "LTE: OFF"
             ;;
         *)
@@ -754,16 +783,31 @@ show_status() {
         [ -d "/sys/class/net/$i" ] || continue
         ip -br addr show dev "$i" 2>/dev/null || true
     done
-    DEV=$(qmi_dev)
-    echo "--- Modem (${DEV}) ---"
-    qmicli -d "$DEV" --dms-get-operating-mode 2>/dev/null \
-        | sed -n "s/.*Mode: '\(.*\)'/  mode       : \1/p" || true
-    qmicli -d "$DEV" --dms-get-ids 2>/dev/null \
-        | sed -n "s/.*IMEI: '\(.*\)'/  imei       : \1/p" || true
-    qmicli -d "$DEV" --uim-get-card-status 2>/dev/null \
-        | sed -n "s/.*Card state: '\(.*\)'/  sim        : \1/p" || true
-    echo "--- QMI Packet Status ---"
-    qmicli -d "$DEV" --wds-get-packet-service-status 2>/dev/null || echo "Modem QMI unavailable"
+    echo "--- Modem (ModemManager) ---"
+    MODEM=$(find_modem)
+    if [ -z "$MODEM" ]; then
+        echo "  no modem listed (ModemManager still starting, or modem not found)"
+    else
+        echo "  state      : $(mm_value modem.generic.state -m "$MODEM")"
+        echo "  operator   : $(mm_value modem.3gpp.operator-name -m "$MODEM")"
+        echo "  network    : $(mm_value 'modem.generic.access-technologies.value[1]' -m "$MODEM")"
+        echo "  signal     : $(mm_value modem.generic.signal-quality.value -m "$MODEM") %"
+        echo "  IMEI       : $(mm_value modem.generic.equipment-identifier -m "$MODEM")"
+        SIM_PATH=$(mm_value modem.generic.sim -m "$MODEM")
+        echo "  SIM        : $(mm_value sim.properties.operator-name -i "$SIM_PATH")"
+        echo "--- LTE data call ---"
+        CALL="none"
+        N=$(mm_value modem.generic.bearers.length -m "$MODEM")
+        i=1
+        while [ "$i" -le "${N:-0}" ] 2>/dev/null; do
+            b=$(mm_value "modem.generic.bearers.value[$i]" -m "$MODEM" | grep -o '[0-9]*$')
+            if [ "$(mm_value bearer.status.connected -b "$b")" = "yes" ]; then
+                CALL="bearer $b, $(mm_value bearer.ipv4-config.address -b "$b")/$(mm_value bearer.ipv4-config.prefix -b "$b") via $(mm_value bearer.ipv4-config.gateway -b "$b")"
+            fi
+            i=$((i + 1))
+        done
+        echo "  $CALL"
+    fi
 }
 
 # Boot-time helper: one failing subsystem must not abort the whole network setup
@@ -817,7 +861,6 @@ case "$1" in
         MODEM_APN="${2:-}"
         save_config
         if [ "$LTE_MODE" = "on" ]; then
-            apply_lte "off"
             apply_lte "on"
         else
             echo "APN updated to '${MODEM_APN:-auto}' (LTE currently OFF)"

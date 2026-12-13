@@ -19,7 +19,8 @@ mkfs.ext4 rootfs.raw
 mount rootfs.raw mnt
 tar xpf rootfs.tgz -C mnt --exclude='./boot/*' --exclude='./root/*' --exclude='./dev/*'
 
-# install gt
+# install gt and the patched ModemManager (dist/usr/sbin/ModemManager replaces
+# the daemon of the modemmanager package; its udev rules and unit stay)
 cp -a dist/* mnt
 
 umount mnt
