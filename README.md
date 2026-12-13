@@ -194,6 +194,11 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   net-ctl.sh status
   ```
 
+  `net-ctl.sh` lives in `/usr/local/bin` (already in `PATH`) and re-executes
+  itself through `sudo` when started as a normal user, so no full path and no
+  manual `sudo` are needed. The same applies to `qmi-connect.sh` and
+  `zram-setup.sh`, which are started by systemd as root.
+
 - Default user
   
   | | |

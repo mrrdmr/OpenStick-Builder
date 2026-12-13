@@ -198,7 +198,7 @@ MODEM_APN='${MODEM_APN}'
 EOF
 chmod 0600 /etc/net-ctl.conf
 
-cat << 'EOF' > /usr/local/sbin/qmi-connect.sh
+cat << 'EOF' > /usr/local/bin/qmi-connect.sh
 #!/bin/sh
 CONF_FILE="/etc/net-ctl.conf"
 IFACE="wwan0"
@@ -251,7 +251,7 @@ while true; do
     sleep 10
 done
 EOF
-chmod +x /usr/local/sbin/qmi-connect.sh
+chmod +x /usr/local/bin/qmi-connect.sh
 
 cat << 'EOF' > /etc/systemd/system/qmi-connect.service
 [Unit]
@@ -261,7 +261,7 @@ Wants=rmtfs.service qrtr-ns.service
 
 [Service]
 Type=simple
-ExecStart=/usr/local/sbin/qmi-connect.sh
+ExecStart=/usr/local/bin/qmi-connect.sh
 Restart=always
 RestartSec=5
 
@@ -272,8 +272,15 @@ EOF
 # Managed by net-ctl.service on boot
 systemctl disable qmi-connect.service 2>/dev/null || true
 
-cat << 'EOF' > /usr/local/sbin/net-ctl.sh
+cat << 'EOF' > /usr/local/bin/net-ctl.sh
 #!/bin/sh -e
+# net-ctl.sh is also used by hand, so do not hide it in /usr/local/sbin (not in a
+# normal user's PATH) and do not fail with half-applied changes on permission
+# errors: re-exec through sudo, which is passwordless for the user in this image.
+# systemd starts the unit as root and skips the branch below.
+if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+    exec sudo -n "$0" "$@"
+fi
 
 CONF_FILE="/etc/net-ctl.conf"
 
@@ -577,7 +584,12 @@ show_status() {
     echo "USB mode   : ${USB_MODE}"
     echo "LTE mode   : ${LTE_MODE} (APN: '${MODEM_APN:-auto}')"
     echo "--- Interfaces ---"
-    ip -4 -br addr show br0 usb0 wlan0 uap0 wwan0 2>/dev/null || true
+    # One missing interface (uap0 in plain AP mode, usb0 without a host) makes
+    # `ip addr show a b c` fail as a whole, so query them one by one.
+    for i in br0 usb0 wlan0 uap0 wwan0; do
+        [ -d "/sys/class/net/$i" ] || continue
+        ip -br addr show dev "$i" 2>/dev/null || true
+    done
     echo "--- QMI Packet Status ---"
     qmicli -d qrtr://0 --wds-get-packet-service-status 2>/dev/null || echo "Modem QMI unavailable"
 }
@@ -651,10 +663,10 @@ case "$1" in
         ;;
 esac
 EOF
-chmod +x /usr/local/sbin/net-ctl.sh
+chmod +x /usr/local/bin/net-ctl.sh
 
 # Generate initial hostapd and wpa_supplicant configs during build without touching interfaces
-/usr/local/sbin/net-ctl.sh --init-configs
+/usr/local/bin/net-ctl.sh --init-configs
 
 cat << 'EOF' > /etc/systemd/system/net-ctl.service
 [Unit]
@@ -665,7 +677,7 @@ Wants=systemd-networkd.service rmtfs.service qrtr-ns.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/local/sbin/net-ctl.sh --boot
+ExecStart=/usr/local/bin/net-ctl.sh --boot
 
 [Install]
 WantedBy=multi-user.target
@@ -676,7 +688,7 @@ systemctl enable net-ctl.service
 # ==============================================================================
 # 7. Fast compressed swap in RAM (zram0: 100% RAM, lz4 via sysfs)
 # ==============================================================================
-cat << 'EOF' > /usr/local/sbin/zram-setup.sh
+cat << 'EOF' > /usr/local/bin/zram-setup.sh
 #!/bin/sh -e
 modprobe zram num_devices=1 2>/dev/null || true
 [ -e /sys/block/zram0 ] || exit 0
@@ -686,7 +698,7 @@ echo "$MEM_BYTES" > /sys/block/zram0/disksize
 mkswap /dev/zram0 >/dev/null
 swapon -p 100 /dev/zram0
 EOF
-chmod +x /usr/local/sbin/zram-setup.sh
+chmod +x /usr/local/bin/zram-setup.sh
 
 cat << 'EOF' > /etc/systemd/system/zram-swap.service
 [Unit]
@@ -696,7 +708,7 @@ After=local-fs.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/local/sbin/zram-setup.sh
+ExecStart=/usr/local/bin/zram-setup.sh
 ExecStop=/bin/sh -c 'swapoff /dev/zram0 2>/dev/null || true; echo 1 > /sys/block/zram0/reset 2>/dev/null || true'
 
 [Install]
