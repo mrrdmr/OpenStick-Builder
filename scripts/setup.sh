@@ -211,12 +211,34 @@ if [ "${LTE_MODE:-on}" = "off" ]; then
     exit 0
 fi
 
+# QMI transport: qcom bam-dmux exposes the modem as /dev/wwan0qmi0, while QRTR is
+# only used on kernels that route QMI over the smd/qrtr bus. Pick whichever exists,
+# a missing node is normal right after an SSR.
+qmi_dev() {
+    for d in /dev/wwan0qmi0 /dev/wwan0qmi1; do
+        if [ -c "$d" ]; then
+            printf '%s' "$d"
+            return 0
+        fi
+    done
+    printf '%s' "qrtr://0"
+}
+
 iptables -t nat -C POSTROUTING -o "$IFACE" -j MASQUERADE 2>/dev/null || \
     iptables -t nat -A POSTROUTING -o "$IFACE" -j MASQUERADE
 
 RAW_IP_DONE=0
 
 while true; do
+    DEV=$(qmi_dev)
+
+    # The modem firmware returns from an SSR in 'shutting-down' and only accepts
+    # NAS/WDS requests once it is back online, so nudge it every cycle.
+    MODE=$(qmicli -d "$DEV" --dms-get-operating-mode 2>/dev/null | sed -n "s/.*Mode: '\([^']*\)'.*/\1/p" || true)
+    if [ -n "$MODE" ] && [ "$MODE" != "online" ]; then
+        qmicli -d "$DEV" --dms-set-operating-mode=online >/dev/null 2>&1 || true
+    fi
+
     if [ "$RAW_IP_DONE" -eq 0 ] && [ -d "/sys/class/net/${IFACE}" ]; then
         if [ -f "/sys/class/net/${IFACE}/qmi/raw_ip" ]; then
             ip link set "$IFACE" down 2>/dev/null || true
@@ -283,6 +305,19 @@ if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/de
 fi
 
 CONF_FILE="/etc/net-ctl.conf"
+
+# QMI transport: qcom bam-dmux exposes the modem as /dev/wwan0qmi0, while QRTR is
+# only used on kernels that route QMI over the smd/qrtr bus. Pick whichever exists,
+# a missing node is normal right after an SSR.
+qmi_dev() {
+    for d in /dev/wwan0qmi0 /dev/wwan0qmi1; do
+        if [ -c "$d" ]; then
+            printf '%s' "$d"
+            return 0
+        fi
+    done
+    printf '%s' "qrtr://0"
+}
 
 # Defaults if config is missing
 WIFI_MODE="ap"
@@ -473,18 +508,34 @@ apply_wifi() {
             fi
 
             iw dev wlan0 interface add uap0 type __ap || { echo "Wi-Fi: could not create uap0" >&2; return 1; }
+            # wlan0 already carries a 02: address, so rewriting the first octet kept
+            # it identical and hostapd failed with "Name not unique on network" (the
+            # driver hands the phy address to the new AP interface). Keep the vendor
+            # bytes, force the locally-administered bit and give uap0 a distinct tail.
             ORIG_MAC=$(cat /sys/class/net/wlan0/address 2>/dev/null || true)
             if [ -z "$ORIG_MAC" ] || [ "$ORIG_MAC" = "00:00:00:00:00:00" ]; then
-                AP_MAC="02:89:16:00:00:01"
+                AP_MAC="02:89:16:00:00:02"
             else
-                AP_MAC=$(echo "$ORIG_MAC" | sed 's/^../02/')
+                AP_MAC="02:$(echo "$ORIG_MAC" | cut -d: -f2-4):00:02"
             fi
+            case "$AP_MAC" in
+                ??:??:??:??:??:??) ;;
+                *) AP_MAC="02:89:16:00:00:02" ;;
+            esac
             ip link set dev uap0 down
-            ip link set dev uap0 address "$AP_MAC"
+            if ! ip link set dev uap0 address "$AP_MAC"; then
+                echo "Wi-Fi: could not give uap0 its own MAC ($AP_MAC)" >&2
+                ip link del uap0 2>/dev/null || true
+                return 1
+            fi
 
             sed -i 's/^interface=.*/interface=uap0/' /etc/hostapd/hostapd.conf
             sed -i "s/^channel=.*/channel=${CHAN}/" /etc/hostapd/hostapd.conf
-            systemctl start hostapd
+            if ! systemctl start hostapd; then
+                echo "Wi-Fi: hostapd failed to start on uap0, dropping the AP interface" >&2
+                ip link del uap0 2>/dev/null || true
+                return 1
+            fi
             ip link set dev uap0 master br0 2>/dev/null || true
             WIFI_MODE="ap+sta"
             save_config
@@ -561,7 +612,7 @@ apply_lte() {
             systemctl stop qmi-connect.service 2>/dev/null || true
             if [ -f /run/qmi-pdh ]; then
                 PDH=$(cat /run/qmi-pdh 2>/dev/null || true)
-                [ -n "$PDH" ] && qmicli -d qrtr://0 --wds-stop-network="$PDH" >/dev/null 2>&1 || true
+                [ -n "$PDH" ] && qmicli -d "$(qmi_dev)" --wds-stop-network="$PDH" >/dev/null 2>&1 || true
                 rm -f /run/qmi-pdh
             fi
             ip addr flush dev wwan0 2>/dev/null || true
@@ -590,8 +641,16 @@ show_status() {
         [ -d "/sys/class/net/$i" ] || continue
         ip -br addr show dev "$i" 2>/dev/null || true
     done
+    DEV=$(qmi_dev)
+    echo "--- Modem (${DEV}) ---"
+    qmicli -d "$DEV" --dms-get-operating-mode 2>/dev/null \
+        | sed -n "s/.*Mode: '\(.*\)'/  mode       : \1/p" || true
+    qmicli -d "$DEV" --dms-get-ids 2>/dev/null \
+        | sed -n "s/.*IMEI: '\(.*\)'/  imei       : \1/p" || true
+    qmicli -d "$DEV" --uim-get-card-status 2>/dev/null \
+        | sed -n "s/.*Card state: '\(.*\)'/  sim        : \1/p" || true
     echo "--- QMI Packet Status ---"
-    qmicli -d qrtr://0 --wds-get-packet-service-status 2>/dev/null || echo "Modem QMI unavailable"
+    qmicli -d "$DEV" --wds-get-packet-service-status 2>/dev/null || echo "Modem QMI unavailable"
 }
 
 # Boot-time helper: one failing subsystem must not abort the whole network setup
