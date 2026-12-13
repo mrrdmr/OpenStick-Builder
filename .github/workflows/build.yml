@@ -37,9 +37,12 @@ jobs:
           path: files/*
 
       - name: Print full eMMC image checksum
-        run: cat out/full_emmc.bin.sha256
+        run: cat out/openstick-full_emmc.bin.sha256
+
       - name: Upload full eMMC image (openstick-installer)
         uses: actions/upload-artifact@v4
         with:
           name: openstick-full-emmc
-          path: out/full_emmc.bin
+          path: |
+            out/openstick-full_emmc.bin
+            out/openstick-full_emmc.bin.sha256
