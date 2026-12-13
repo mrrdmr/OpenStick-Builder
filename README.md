@@ -218,6 +218,19 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   Wi-Fi (`wifi sta` / `ap+sta`) or USB (`usb wan`) as the uplink until the
   bam-dmux receive path is fixed.
 
+- Hotspot up but no client can join
+
+  If `iw dev` still shows `uap0` with the SSID and hostapd says `AP-ENABLED`,
+  but a client only ever reaches `IEEE 802.11: authenticated` and `uap0`'s
+  `tx_packets` stops growing (no beacons at all), the wcn36xx firmware has
+  wedged — the driver logs `hal_delete_bss failed` / `hal_delete_sta_self
+  response failed` first. Reload the driver instead of rebooting:
+
+  ```shell
+  modprobe -r wcn36xx && modprobe wcn36xx
+  net-ctl.sh wifi ap+sta
+  ```
+
 - Default user
   
   | | |
