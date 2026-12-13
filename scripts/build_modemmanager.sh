@@ -44,7 +44,7 @@ MM_DEV="libglib2.0-dev libqmi-glib-dev libmbim-glib-dev libqrtr-glib-dev \
 # Build tools on the host. udev.pc and systemd.pc are arch-independent and live
 # on the host; Debian ships them in systemd-dev, older distributions (Ubuntu
 # before 25.10) in libsystemd-dev.
-apt-get install -y --no-install-recommends meson ninja-build patch xsltproc docbook-xsl
+apt-get install -y --no-install-recommends gettext meson ninja-build patch xsltproc docbook-xsl
 if apt-cache policy systemd-dev 2>/dev/null | grep -q 'Candidate: [0-9a-zA-Z]'; then
     apt-get install -y --no-install-recommends systemd-dev
 else
