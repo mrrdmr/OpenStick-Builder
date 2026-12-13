@@ -180,6 +180,9 @@ fi
 
 systemctl unmask hostapd.service
 systemctl disable hostapd.service 2>/dev/null || true
+# net-ctl.sh runs wpa_supplicant@wlan0 when it needs a station link; the generic
+# instance started at boot would keep wlan0 busy and make hostapd fail to start
+systemctl mask wpa_supplicant.service 2>/dev/null || true
 
 # Persistent configuration file for net-ctl.sh
 cat << EOF > /etc/net-ctl.conf
@@ -276,7 +279,7 @@ CONF_FILE="/etc/net-ctl.conf"
 
 # Defaults if config is missing
 WIFI_MODE="ap"
-WIFI_SSID="OpenStick-4G"
+WIFI_SSID="OpenStick"
 WIFI_PASS="12345678"
 WIFI_CHANNEL="6"
 STA_SSID="Home-WiFi"
@@ -362,7 +365,7 @@ set_rfkill_wifi() {
 
 wait_for_ifaces() {
     i=0
-    while [ "$i" -lt 15 ]; do
+    while [ "$i" -lt 30 ]; do
         if [ -d /sys/class/net/wlan0 ] && [ -d /sys/class/net/br0 ]; then
             set_rfkill_wifi 0
             ip link set wlan0 up 2>/dev/null || true
@@ -371,7 +374,10 @@ wait_for_ifaces() {
         sleep 1
         i=$((i + 1))
     done
-    echo "Error: wlan0 or br0 interface not found after 15s" >&2
+    MISSING=""
+    [ -d /sys/class/net/br0 ] || MISSING="br0"
+    [ -d /sys/class/net/wlan0 ] || MISSING="${MISSING:+${MISSING} }wlan0"
+    echo "Warning: ${MISSING} not found after 30s (wcnss firmware still loading?)" >&2
     return 1
 }
 
@@ -418,19 +424,19 @@ apply_wifi() {
             echo "Wi-Fi: OFF"
             ;;
         ap)
-            wait_for_ifaces
+            wait_for_ifaces || { echo "Wi-Fi: AP mode not applied, wlan0 is unavailable" >&2; return 1; }
             cleanup_wifi
             sed -i 's/^interface=.*/interface=wlan0/' /etc/hostapd/hostapd.conf
             networkctl reload 2>/dev/null || true
             networkctl reconfigure br0 2>/dev/null || true
             sleep 1
-            systemctl start hostapd
+            systemctl start hostapd || { echo "Wi-Fi: hostapd failed to start" >&2; return 1; }
             WIFI_MODE="ap"
             save_config
             echo "Wi-Fi: AP mode (SSID: ${WIFI_SSID}, ch: ${WIFI_CHANNEL} -> br0)"
             ;;
         sta)
-            wait_for_ifaces
+            wait_for_ifaces || { echo "Wi-Fi: STA mode not applied, wlan0 is unavailable" >&2; return 1; }
             cleanup_wifi
             enable_sta_network
             systemctl start wpa_supplicant@wlan0 || true
@@ -439,7 +445,7 @@ apply_wifi() {
             echo "Wi-Fi: STA mode (connecting to ${STA_SSID})"
             ;;
         ap+sta)
-            wait_for_ifaces
+            wait_for_ifaces || { echo "Wi-Fi: AP+STA mode not applied, wlan0 is unavailable" >&2; return 1; }
             cleanup_wifi
             enable_sta_network
             systemctl start wpa_supplicant@wlan0 || true
@@ -459,7 +465,7 @@ apply_wifi() {
                 CHAN="${WIFI_CHANNEL}"
             fi
 
-            iw dev wlan0 interface add uap0 type __ap
+            iw dev wlan0 interface add uap0 type __ap || { echo "Wi-Fi: could not create uap0" >&2; return 1; }
             ORIG_MAC=$(cat /sys/class/net/wlan0/address 2>/dev/null || true)
             if [ -z "$ORIG_MAC" ] || [ "$ORIG_MAC" = "00:00:00:00:00:00" ]; then
                 AP_MAC="02:89:16:00:00:01"
@@ -576,14 +582,20 @@ show_status() {
     qmicli -d qrtr://0 --wds-get-packet-service-status 2>/dev/null || echo "Modem QMI unavailable"
 }
 
+# Boot-time helper: one failing subsystem must not abort the whole network setup
+run_step() {
+    STEP="$1"; shift
+    "$@" || echo "net-ctl: '${STEP}' step failed, continuing" >&2
+}
+
 case "$1" in
     --init-configs)
         write_wifi_configs
         ;;
     --boot)
-        apply_usb "${USB_MODE}"
-        apply_lte "${LTE_MODE}"
-        apply_wifi "${WIFI_MODE}"
+        run_step usb apply_usb "${USB_MODE}"
+        run_step lte apply_lte "${LTE_MODE}"
+        run_step wifi apply_wifi "${WIFI_MODE}"
         ;;
     wifi)
         [ -n "$2" ] || { print_help >&2; exit 1; }

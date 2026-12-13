@@ -50,7 +50,7 @@ This has been tested to work on **Ubuntu 22.04** and on the GitHub Actions `ubun
 - create images
 
   builds the sparse fastboot images (`files/boot.bin`, `files/rootfs.bin`) and the raw
-  `out/full_emmc.bin` used for flashing over EDL
+  `out/openstick-full_emmc.bin` used for flashing over EDL
   ```shell
   sudo scripts/build_images.sh
   ```
@@ -137,7 +137,7 @@ Edit [`scripts/setup.sh`](scripts/setup.sh) to add/remove packages. Note that th
 
 ### Alternative: one-shot flash of a full eMMC image
 
-`scripts/build_images.sh` also builds `out/full_emmc.bin` (checksum in `out/full_emmc.bin.sha256`): a complete raw image of the stick with
+`scripts/build_images.sh` also builds `out/openstick-full_emmc.bin` (checksum in `out/openstick-full_emmc.bin.sha256`): a complete raw image of the stick with
 
 - a GPT for a 3.5 GiB disk, so it fits the 4 GB eMMC of a UFI001C with ~46 MiB to spare
 - the bootloaders (`hyp`, `rpm`, `sbl1`, `tz`, `aboot`)
@@ -148,13 +148,13 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
 
 - flash it directly
   ```shell
-  unzip openstick-fullemmc.zip full_emmc.bin
-  edl wf full_emmc.bin
+  unzip openstick-full-emmc.zip
+  edl wf openstick-full_emmc.bin
   ```
 
   this wipes the calibration of the stick unless you write it back afterwards (`edl w <partition> <file>`) or inject it before flashing, see below
 - or use [openstick-installer](https://github.com/Basistiy/openstick-installer), which backs up the calibration, refuses to flash when a critical partition would stay blank, injects the partition files in place and reads the image back to verify the write
-  - download the **`openstick-fullemmc`** artifact of the Actions run: it is served as `openstick-fullemmc.zip` and holds nothing but `full_emmc.bin` at its root, so it can be dropped into the installer's `dist/` folder as is, or extracted and picked with *Custom image*
+  - download the **`openstick-full-emmc`** artifact of the Actions run: it is served as `openstick-full-emmc.zip` and holds `openstick-full_emmc.bin` plus its `.sha256`, so it can be dropped into the installer's `dist/` folder as is, or extracted and picked with *Custom image*
   - the image is built for **UFI001C** (`thwc,ufi001c`): `aboot` and the device tree are board specific, a stick of another board needs a rebuild with the matching `LK2ND_COMPATIBLE` and `<BOARD>`
   - put `fsc.bin`, `fsg.bin`, `modemst1.bin`, `modemst2.bin`, `persist.bin` and `sec.bin` (`modem.bin` optional) into the installer's `calibration/` folder first
 - the image size is `FULL_EMMC_SECTORS` (default `7340032` sectors, 3.5 GiB); set it to the sector count of a larger eMMC (`blockdev --getsz /dev/mmcblk0` on the stick) when building, but keep it below the device size: the installer rejects an image whose last partition ends past the backup GPT of the device
@@ -162,7 +162,7 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
 
 ## Post-Install
 - USB gadget: the default scheme is [`ncm-acm.scheme`](configs/templates/ncm-acm.scheme) (loaded by `usb-gadget.service`)
-  - `usb0`: NCM network interface, shared by NetworkManager (192.168.5.1)
+  - `usb0`: NCM network interface, bridged into `br0` (192.168.5.1/24)
   - `ttyGS0`: CDC ACM serial console (115200 baud) with root auto-login
   - the other schemes from `configs/templates` are installed to `/etc/gt/templates`; to switch on the device
     ```shell
@@ -171,17 +171,28 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
     ```
     and edit `/etc/systemd/system/usb-gadget.service` to keep the change after a reboot
 
-- Network configuration
-  
-  | wlan0 | |
-  | ----- | ---- |
-  | ssid | Openstick |
-  | password | openstick |
-  | ip addr | 192.168.4.1 |
+- Network configuration, set up by [`net-ctl.sh`](scripts/setup.sh) from `/etc/net-ctl.conf` (`br0` and `usb0` through systemd-networkd, DHCP/DNS through dnsmasq)
 
-  | usb0 | |
+  | br0 (USB `usb0` + Wi-Fi AP) | |
   | ----- | ---- |
-  | ip addr | 192.168.5.1 |
+  | ip addr | 192.168.5.1/24 |
+  | DHCP range | 192.168.5.10 - 192.168.5.100 |
+
+  | Wi-Fi AP (`wlan0`) | |
+  | ----- | ---- |
+  | ssid | OpenStick |
+  | password | 12345678 |
+  | channel | 6 |
+
+  change these on the device instead of editing the image
+  ```shell
+  net-ctl.sh set-ap <ssid> <password> [channel]
+  net-ctl.sh set-sta <ssid> <password>
+  net-ctl.sh wifi ap|sta|ap+sta|off    # ap: hotspot only, ap+sta: hotspot + uplink
+  net-ctl.sh usb lan|wan
+  net-ctl.sh lte on|off
+  net-ctl.sh status
+  ```
 
 - Default user
   
@@ -189,6 +200,8 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   | ----- | ---- |
   | username | user |
   | password | 1 |
+
+  `ssh user@192.168.5.1` over the USB link (dropbear). The `root` account has an empty password on purpose, so `ssh root@192.168.5.1` works too; set one with `passwd` if the stick is reachable by others.
 
 - The image is built for **UFI001C** (`thwc,ufi001c`) by default. If your device is based on another board, modify `/boot/extlinux/extlinux.conf` to use the correct devicetree
   ```shell
