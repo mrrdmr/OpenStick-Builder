@@ -85,6 +85,9 @@ cat > "${BUILD}/cross.txt" << EOF
 [binaries]
 c = 'aarch64-linux-gnu-gcc'
 strip = 'aarch64-linux-gnu-strip'
+# without an explicit pkg-config meson reports "Pkg-config for machine host
+# machine not found" and fails the very first dependency lookup
+pkg-config = 'pkg-config'
 [host_machine]
 system = 'linux'
 cpu_family = 'aarch64'
