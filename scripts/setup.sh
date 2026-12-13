@@ -369,6 +369,8 @@ write_wifi_configs() {
 interface=wlan0
 bridge=br0
 driver=nl80211
+ctrl_interface=/run/hostapd
+ctrl_interface_group=0
 ssid=${WIFI_SSID}
 hw_mode=g
 channel=${WIFI_CHANNEL}
@@ -488,6 +490,10 @@ apply_wifi() {
             ;;
         ap+sta)
             wait_for_ifaces || { echo "Wi-Fi: AP+STA mode not applied, wlan0 is unavailable" >&2; return 1; }
+            # wcn36xx has a single radio: the AP follows the STA channel and both
+            # interfaces share the firmware queues. Clients may authenticate and then
+            # never finish association, in which case plain 'wifi ap' has to be used.
+            echo "Wi-Fi: AP+STA shares one radio, use 'wifi ap' if clients fail to associate" >&2
             cleanup_wifi
             enable_sta_network
             systemctl start wpa_supplicant@wlan0 || true
