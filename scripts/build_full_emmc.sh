@@ -1,5 +1,5 @@
 #!/bin/sh -e
-# Build a complete raw eMMC image (out/full_emmc.bin) of the stick.
+# Build a complete raw eMMC image (out/openstick-full_emmc.bin) of the stick.
 #
 # This is what `edl wf` and Basistiy/openstick-installer expect: one file with a
 # full GPT, the bootloaders, the boot partition and the rootfs. The installer
@@ -15,7 +15,7 @@
 # Run after build_images.sh, it reuses boot.raw and rootfs.raw from there.
 
 OUT_DIR=${OUT_DIR:-out}
-IMG=${IMG:-${OUT_DIR}/full_emmc.bin}
+IMG=${IMG:-${OUT_DIR}/openstick-full_emmc.bin}
 
 # Size of the image in 512 byte sectors. 7340032 = 3.5 GiB, which fits the 4 GB
 # eMMC of the UFI001C (7434173 sectors) with ~46 MiB to spare. The image has to
@@ -103,6 +103,12 @@ for part in hyp:files/hyp.mbn rpm:files/rpm.mbn sbl1:files/sbl1.mbn \
 done
 
 # boot and rootfs through a loop device, so mkfs/resize2fs can address the slot
+LOOP=""
+cleanup_loop() {
+    [ -n "$LOOP" ] && losetup -d "$LOOP" 2>/dev/null || true
+}
+trap cleanup_loop EXIT
+
 attach() {
     dev=$(losetup -f --show -o "$1" --sizelimit "$2" "$IMG") || {
         echo "losetup failed, kernel loop devices are required" >&2
@@ -115,6 +121,7 @@ LOOP=$(attach $((BOOT_LBA * 512)) $((BOOT_SECTORS * 512)))
 dd if=boot.raw of="$LOOP" bs=1M conv=fsync status=none
 e2fsck -fn "$LOOP" > /dev/null
 losetup -d "$LOOP"
+LOOP=""
 echo "[+] boot: $(wc -c < boot.raw) bytes at LBA $BOOT_LBA"
 
 LOOP=$(attach $((ROOTFS_LBA * 512)) $((ROOTFS_SECTORS * 512)))
@@ -124,6 +131,8 @@ e2fsck -f -y "$LOOP" > /dev/null
 resize2fs "$LOOP" > /dev/null
 e2fsck -fn "$LOOP" > /dev/null
 losetup -d "$LOOP"
+LOOP=""
+trap - EXIT
 echo "[+] rootfs: $(wc -c < rootfs.raw) bytes at LBA $ROOTFS_LBA, filesystem grown to $((ROOTFS_SECTORS * 512 / 1024 / 1024)) MiB"
 
 # verify the result the way a flasher reads it
