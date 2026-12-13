@@ -189,6 +189,13 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   applies to plain `ap`. Both interfaces share the same key table, so a client
   that keeps failing to join is worth a retry after `net-ctl.sh wifi ap+sta`.
 
+  `ap` and `ap+sta` reload the wcn36xx driver before the interface is brought
+  up (`reload_wcn36xx` in `net-ctl.sh`). A BSS created on a firmware that came
+  up with the boot never starts beaconing: hostapd still reports `AP-ENABLED`,
+  but no client sees the SSID, and stopping hostapd later fails with
+  `hal_delete_bss failed`. The reload costs a few seconds and is what makes the
+  hotspot work reliably on the first boot.
+
   change these on the device instead of editing the image
   ```shell
   net-ctl.sh set-ap <ssid> <password> [channel]
@@ -211,25 +218,35 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   call down the moment it exits) and puts the lease from
   `--wds-get-current-settings` on `wwan0`.
 
-  Known limitation on this kernel: the call reaches `connected` and `wwan0`
-  gets an IPv4 address, but nothing comes back — `dmesg` shows
-  `bam_dmux: RX watchdog: quiesced (rx=held, ring disarmed)` and the interface
-  stays at `rx_packets=0`. Transmission works, the downlink does not, so use
-  Wi-Fi (`wifi sta` / `ap+sta`) or USB (`usb wan`) as the uplink until the
-  bam-dmux receive path is fixed.
+  The udev rule `/etc/udev/rules.d/50-bam-dmux-a2.rules` pins
+  `power/control=on` on `4080000.remoteproc:bam-dmux`. Without it the driver
+  suspends one second after the last TX, `bam_dmux_pm_quiesce()` disarms the RX
+  ring, and the PC line on this board never asserts again, so the ring is never
+  re-armed: `dmesg` repeats `RX watchdog: quiesced (rx=held, ring disarmed)` and
+  the interface cannot receive at all. The rule is the same
+  `pm_runtime_forbid()` that `qcom,a2-pin` performs on boards whose DT sets it
+  (`uf896`, `ufi003` do; `thwc,ufi001c` does not). With the rule the ring stays
+  armed: `rx_tearing_down=0`, 32 slots submitted, `pc_state=1`,
+  `pm_suspend_attempts=0`.
+
+  Known limitation on this kernel: even with the ring armed, the PDP context
+  reaches `connected` and `wwan0` gets an IPv4 address, but the modem reports
+  `TX packets OK: 0` / `RX packets OK: 0` and `wwan0` stays at `rx_packets=0`.
+  Transmission is handed to the BAM (`tx_submit_ok`/`tx_complete` grow, no
+  deferred or dropped packets), QMI and AT both answer, yet no IP packet
+  crosses the modem in either direction. Use Wi-Fi (`wifi sta` / `ap+sta`) or
+  USB (`usb wan`) as the uplink until the modem data path is understood.
 
 - Hotspot up but no client can join
 
-  If `iw dev` still shows `uap0` with the SSID and hostapd says `AP-ENABLED`,
-  but a client only ever reaches `IEEE 802.11: authenticated` and `uap0`'s
-  `tx_packets` stops growing (no beacons at all), the wcn36xx firmware has
-  wedged — the driver logs `hal_delete_bss failed` / `hal_delete_sta_self
-  response failed` first. Reload the driver instead of rebooting:
-
-  ```shell
-  modprobe -r wcn36xx && modprobe wcn36xx
-  net-ctl.sh wifi ap+sta
-  ```
+  `net-ctl.sh wifi ap|ap+sta` reloads the driver itself, so a fresh boot comes
+  up with a working AP. If the hotspot stops beaconing after a manual
+  `systemctl stop hostapd`, a mode switch or a `wifi off`, run
+  `net-ctl.sh wifi ap+sta` again — it resets the firmware. The underlying
+  wcn36xx bug is that deleting a BSS on this build fails
+  (`hal_delete_bss ... err=16`, `hal_delete_sta_self response failed err=7`)
+  and leaves the radio unable to start a new one until the driver is reloaded,
+  so `wifi off` followed by `wifi ap+sta` used to need a manual `modprobe -r`.
 
 - Default user
   

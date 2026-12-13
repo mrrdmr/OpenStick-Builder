@@ -198,6 +198,18 @@ MODEM_APN='${MODEM_APN}'
 EOF
 chmod 0600 /etc/net-ctl.conf
 
+# Keep the modem's A2 power domain up.  Without this, bam-dmux votes A2 down one
+# second after the last TX; the modem power-collapses, bam_dmux_pm_quiesce()
+# disarms the RX ring, and the PC line on this board never asserts again, so the
+# ring is never re-armed: wwan0 keeps its IP address but receives zero packets.
+# Writing "on" to power/control is the same pm_runtime_forbid() that the driver's
+# qcom,a2-pin DT property performs on boards which set it (uf896 and ufi003 do,
+# thwc,ufi001c does not).
+mkdir -p /etc/udev/rules.d
+cat << 'UDEV_A2' > /etc/udev/rules.d/50-bam-dmux-a2.rules
+SUBSYSTEM=="platform", KERNEL=="4080000.remoteproc:bam-dmux", ATTR{power/control}="on"
+UDEV_A2
+
 cat << 'EOF' > /usr/local/bin/qmi-connect.sh
 #!/bin/sh
 CONF_FILE="/etc/net-ctl.conf"
@@ -470,6 +482,22 @@ wait_for_ifaces() {
     return 1
 }
 
+# wcn36xx comes up from a cold boot in a state where a BSS created afterwards
+# never starts beaconing: hostapd logs "AP-ENABLED", clients never see the SSID,
+# and a later stop fails with "hal_delete_bss ... err=16".  Reloading the driver
+# is the only reliable reset, so do it before the AP interface is created.
+# Bounded with timeout: a wedged firmware must not hang net-ctl.
+reload_wcn36xx() {
+    [ -d /sys/module/wcn36xx ] || return 0
+    systemctl stop hostapd 2>/dev/null || true
+    systemctl stop wpa_supplicant@wlan0 2>/dev/null || true
+    sleep 1
+    timeout 20 modprobe -r wcn36xx 2>/dev/null || true
+    sleep 2
+    modprobe wcn36xx 2>/dev/null || true
+    sleep 4
+}
+
 cleanup_wifi() {
     systemctl stop hostapd 2>/dev/null || true
     systemctl stop wpa_supplicant@wlan0 2>/dev/null || true
@@ -532,6 +560,7 @@ apply_wifi() {
             echo "Wi-Fi: OFF"
             ;;
         ap)
+            reload_wcn36xx
             wait_for_ifaces || { echo "Wi-Fi: AP mode not applied, wlan0 is unavailable" >&2; return 1; }
             cleanup_wifi
             sed -i 's/^interface=.*/interface=wlan0/' /etc/hostapd/hostapd.conf
@@ -554,6 +583,7 @@ apply_wifi() {
             echo "Wi-Fi: STA mode (connecting to ${STA_SSID})"
             ;;
         ap+sta)
+            reload_wcn36xx
             wait_for_ifaces || { echo "Wi-Fi: AP+STA mode not applied, wlan0 is unavailable" >&2; return 1; }
             # wcn36xx runs both roles on one radio, so the AP has to follow the STA
             # channel; the channel from the config is ignored in this mode.
