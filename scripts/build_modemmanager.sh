@@ -19,7 +19,10 @@
 CHROOT=${CHROOT:-$(pwd)/rootfs}
 MM_VERSION=${MM_VERSION:-1.24.0}
 MM_SHA256=${MM_SHA256:-63ded4c0f3936bb0db5ae35ef1dfd57c5d5b4dd8a5cdaa7fb2182255218c9168}
-MM_URL="https://www.freedesktop.org/software/ModemManager/ModemManager-${MM_VERSION}.tar.xz"
+# The freedesktop.org archive no longer carries the 1.24.0 tarball, so it is
+# taken from the Debian source pool instead; the file is identical to the
+# upstream release and pinned by its sha256.
+MM_URL=${MM_URL:-"https://deb.debian.org/debian/pool/main/m/modemmanager/modemmanager_${MM_VERSION}.orig.tar.xz"}
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 BUILD=$(pwd)/build-modemmanager
@@ -66,9 +69,11 @@ mkdir -p "${CHROOT}/run/lock"
 rm -rf "${BUILD}"
 mkdir -p "${BUILD}/src" "${DIST}/usr/sbin"
 
-wget -qO "${BUILD}/ModemManager.tar.xz" "${MM_URL}"
+wget -O "${BUILD}/ModemManager.tar.xz" "${MM_URL}"
 echo "${MM_SHA256}  ${BUILD}/ModemManager.tar.xz" | sha256sum -c -
-tar -xJf "${BUILD}/ModemManager.tar.xz" -C "${BUILD}/src" --strip-components=1
+# The Debian orig tarball unpacks to modemmanager-<version>/, the release tarball
+# to ModemManager-<version>/; --transform copes with both.
+tar --transform 's|^[^/]*$||;s|^[^/]*/||' -xJf "${BUILD}/ModemManager.tar.xz" -C "${BUILD}/src"
 
 # The UFI001C firmware stops answering QMI while a preferred-networks request is
 # outstanding (see the patch for details)
