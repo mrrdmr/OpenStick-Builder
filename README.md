@@ -258,7 +258,7 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   | `WIFI_SSID`, `WIFI_PASS`, `WIFI_CHANNEL` | hotspot name, password (at least 8 characters), channel | `OpenStick`, `12345678`, `6` |
   | `STA_SSID`, `STA_PASS` | network the station uses as uplink | `Home-WiFi`, `HomePassword` |
   | `USB_MODE` | `lan` or `wan` | `lan` |
-  | `LTE_MODE`, `MODEM_APN` | LTE state and APN (`set-apn auto` empties it and leaves the choice to the network) | `on`, `internet` |
+  | `LTE_MODE`, `MODEM_APN` | LTE state and APN; empty (or `set-apn auto`) leaves the choice to the network | `on`, empty |
 
   Change these on the device instead of editing the image:
 
@@ -275,6 +275,7 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   | `net-ctl.sh lte on` | activates the `lte` connection and keeps it on autoconnect, so it also comes up when the modem registers later |
   | `net-ctl.sh lte off` | deactivates the connection and its autoconnect, ending the data call and clearing `wwan0` |
   | `net-ctl.sh set-apn [apn]` | stores the APN and reconnects when LTE is on |
+  | `net-ctl.sh repair` | re-asserts the saved setup after a NetworkManager restart: the bridge's address and ports, the station, the AP membership of `br0`, the data call |
   | `net-ctl.sh status` | shows the modes, the interfaces and the modem state (operator, network, signal, IMEI, SIM, data call) |
 
   Each mode owns its autoconnect flag: the `lte` profile and exactly one of the
@@ -283,6 +284,31 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   come back after a reboot instead of silently falling back to the defaults -
   previously `usb wan` returned as `usb lan`, and the LTE call was dropped
   because it was only started by the boot step, before the modem registers.
+
+- Who owns which setting
+
+  | what | owner | note |
+  | ---- | ----- | ---- |
+  | `/etc/net-ctl.conf` | `net-ctl.sh` | the source of truth for modes, SSID, APN and credentials; edited by the commands above |
+  | NM connection profiles | `net-ctl.sh` (generated) | rewritten from the config on every mode change, so `nmcli connection modify` is overwritten by the next `net-ctl.sh` run - change the config instead |
+  | `br0` and its address/DHCP/NAT | NetworkManager | `lan-bridge`, `method=shared`; NM only creates it, `net-ctl.sh` never configures addressing |
+  | `usb0` | NetworkManager | `usb-port` (a port of `br0`) or `usb-wan` (an uplink), whichever the saved `USB_MODE` is |
+  | AP interface (`wlan0`/`uap0`) | `hostapd`, started by `net-ctl.sh` | NM is kept away from it (`unmanaged`), so the two never configure the same interface |
+  | modem, bearers | ModemManager | only `mmcli` *reads* are used for `status`; the call is always requested through NM's `lte` profile, never with `qmicli`/`mmcli --connect` (see the QMI note below) |
+  | 802.11 driver reload, rfkill | `net-ctl.sh` | the only places a mode change touches hardware directly |
+
+  Two failure modes are worth knowing because the state looks healthy otherwise:
+
+  - a NetworkManager restart (a package upgrade, or `systemctl restart
+    NetworkManager`) re-creates `br0`: the AP interface silently drops out of the
+    bridge, so the SSID is still visible but Wi-Fi clients are no longer in the
+    LAN, and the station does not come back because its profile is not on
+    autoconnect. `net-ctl.sh repair` restores all of it, and a drop-in from
+    `scripts/setup.sh` (`NetworkManager.service.d/net-ctl-repair.conf`) runs that
+    automatically once the boot step has completed;
+  - the bridge can also survive as `connected (externally)` - present in the
+    kernel, not owned by NetworkManager, so without an address, DHCP server or
+    NAT. `net-ctl.sh` treats that as down and re-activates `lan-bridge`.
 
   `net-ctl.sh` re-executes itself through `sudo` when started as a normal user,
   so no full path and no manual `sudo` are needed. The same applies to
@@ -311,17 +337,14 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   internet through the modem - no extra routing rule is needed, because
   NetworkManager masquerades `192.168.5.0/24` to whatever default route exists.
 
-  The APN defaults to `internet`, the name the Russian operators (MegaFon
-  included) use for their public data APN, so a fresh image comes up with a
-  working call. Set the operator's own value with `net-ctl.sh set-apn <apn>`;
-  it is stored in `/etc/net-ctl.conf` as `MODEM_APN` and survives a reboot.
-
-  Leaving the APN empty (`net-ctl.sh set-apn auto`) asks the network to decide,
-  and some operators do not answer that request: the call connects, `wwan0` gets
-  an address, and **no packet comes back** (`RX: 0` on the interface,
-  `ping -I wwan0` at 100% loss) while the modem and the bearer both look healthy.
-  That is the one case where the state looks fine and the data call is dead, so
-  it is worth knowing about; `set-apn internet` brings it back.
+  The APN is empty by default, which asks the network to choose (`set-apn auto`
+  returns to that). Some operators do not answer that request: the call then
+  connects, `wwan0` gets an address, and **no packet comes back** (`RX: 0` on the
+  interface, `ping -I wwan0` at 100% loss) while the modem and the bearer both
+  look healthy - MegaFon RUS behaves that way. There the fix is to pin the value:
+  `net-ctl.sh set-apn internet` (it is stored in `/etc/net-ctl.conf` as
+  `MODEM_APN` and survives a reboot). `net-ctl.sh lte on` prints a reminder of
+  that when the APN is empty.
 
   ModemManager is the only user of the modem's QMI port on purpose. The UFI001C
   modem firmware only passes IP packets for a data call whose WDS client was

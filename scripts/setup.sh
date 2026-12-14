@@ -215,11 +215,10 @@ STA_SSID="Home-WiFi"
 STA_PASS="HomePassword"
 USB_MODE="lan"
 LTE_MODE="on"
-# Most operators, the Russian ones included, need an explicit APN; leaving it
-# empty asks the network to choose, which some of them answer with a call that
-# connects, gets an address and passes no traffic at all.  "internet" is the
-# APN those operators use; "set-apn auto" brings the empty value back.
-MODEM_APN="internet"
+# Empty = let the network choose the APN. Some operators answer that request
+# with a call that connects, gets an address and passes no traffic at all (see
+# the LTE notes in the README); "set-apn <apn>" pins a specific one.
+MODEM_APN=""
 
 [ -f "$CONF_FILE" ] && . "$CONF_FILE"
 
@@ -231,7 +230,8 @@ net-ctl.sh - Wi-Fi, USB & LTE control
   set-sta <ssid> <pass>
   usb <lan|wan>
   lte <on|off>
-  set-apn [apn]
+  set-apn [apn|auto]
+  repair                     re-assert the saved setup after a NetworkManager restart
   status | help
 
 The LAN is the bridge br0 (192.168.5.1/24): usb0 and the AP are its ports, so
@@ -254,8 +254,12 @@ save_config() {
         printf 'USB_MODE=%s\n' "$(quote_sh "$USB_MODE")"
         printf 'LTE_MODE=%s\n' "$(quote_sh "$LTE_MODE")"
         printf 'MODEM_APN=%s\n' "$(quote_sh "$MODEM_APN")"
-    } > "$CONF_FILE"
-    chmod 0600 "$CONF_FILE"
+    # Written to a temporary file and renamed: a power cut or a full disk in the
+    # middle of an in-place rewrite would otherwise leave a truncated config, and
+    # the next boot would silently fall back to the defaults.
+    } > "$CONF_FILE.new"
+    chmod 0600 "$CONF_FILE.new"
+    mv -f "$CONF_FILE.new" "$CONF_FILE"
 }
 
 # Connection profiles (NetworkManager keyfile).
@@ -474,16 +478,50 @@ ensure_supplicant() {
     fi
 }
 
+# hostapd puts its interface into br0 when the AP comes up, but that membership
+# belongs to the kernel bridge, and NetworkManager re-creates the bridge when it
+# re-activates lan-bridge (after "systemctl restart NetworkManager" while the AP
+# runs, for example). The AP keeps beaconing and simply stops being part of the
+# LAN, which is invisible from the Wi-Fi side. Re-attach it instead of restarting
+# the AP: one rtnetlink call, no driver reload.
+ensure_ap_bridged() {
+    for apif in "$VIF" "$UPLINK"; do
+        [ -d "/sys/class/net/$apif" ] || continue
+        # Only an interface in AP mode may be added: a station in br0 would have
+        # its frames forwarded into the LAN instead of being an uplink.
+        iw dev "$apif" info 2>/dev/null | grep -q 'type AP' || continue
+        if [ ! -e "/sys/class/net/$BR/brif/$apif" ]; then
+            if ip link set "$apif" master "$BR" 2>/dev/null; then
+                echo "net: re-attached the access point $apif to $BR" >&2
+            fi
+        fi
+    done
+}
+
 # The LAN bridge is NetworkManager's: bring it up if it is not, without touching
 # the ports that are already attached.
+#
+# "connected (externally)" must not count as up: it means the bridge exists in
+# the kernel but NetworkManager does not own it, so it has no address, no DHCP
+# server and no NAT - exactly the state after a NetworkManager restart in AP
+# mode. The boot step used to accept it (the prefix matched) and left the LAN
+# dead, so require the exact state and then the address itself.
 ensure_bridge() {
     if ! nmcli -t -f NAME connection show 2>/dev/null | grep -qx 'lan-bridge'; then
         write_profiles
     fi
-    if ! nmcli -t -f DEVICE,STATE device 2>/dev/null | grep -q "^${BR}:connected"; then
+    if ! nmcli -t -f DEVICE,STATE device 2>/dev/null | grep -qx "${BR}:connected"; then
         nmcli connection up lan-bridge ||
             { echo "net: could not bring up the LAN bridge $BR" >&2; return 1; }
     fi
+    if ! ip -4 addr show "$BR" 2>/dev/null | grep -q "inet ${LAN_ADDR}/"; then
+        nmcli connection up lan-bridge 2>/dev/null || true
+        if ! ip -4 addr show "$BR" 2>/dev/null | grep -q "inet ${LAN_ADDR}/"; then
+            echo "net: $BR has no ${LAN_ADDR}/24 address" >&2
+            return 1
+        fi
+    fi
+    ensure_ap_bridged
 }
 
 pid_alive() {
@@ -773,6 +811,40 @@ apply_wifi() {
     esac
 }
 
+# Cheap re-assertion of the saved configuration without touching the driver,
+# for the states that a NetworkManager restart leaves behind: the bridge keeps
+# its kernel device but loses its ports (and, when NetworkManager re-creates the
+# bridge, its address), the station does not come back because wifi-sta is not
+# on autoconnect, and an AP that NetworkManager took over is gone for good.
+repair_network() {
+    ensure_bridge || true
+
+    case "${WIFI_MODE}" in
+        sta|ap+sta)
+            if ! nmcli -t -f DEVICE,STATE device 2>/dev/null | grep -qx "${UPLINK}:connected"; then
+                echo "net: the station $UPLINK is down, reconnecting" >&2
+                ensure_supplicant
+                connect_sta || echo "net: the station did not reconnect (wrong credentials or no network?)" >&2
+            fi
+            ensure_ap_bridged
+            ;;
+        ap)
+            # In plain ap mode the AP lives on the station interface itself, so an
+            # AP that NetworkManager took back can only be restored by re-applying
+            # the mode (that is where the driver reload happens).
+            if ! pid_alive "$HOSTAPD_PID" || ! iw dev "$UPLINK" info 2>/dev/null | grep -q 'type AP'; then
+                echo "net: the access point on $UPLINK is gone, re-applying ap mode" >&2
+                apply_wifi ap
+            fi
+            ;;
+    esac
+
+    if [ "${LTE_MODE}" = "on" ] && ! ip -4 addr show wwan0 2>/dev/null | grep -q 'inet '; then
+        echo "net: the LTE call is down, reconnecting" >&2
+        nmcli connection up lte 2>/dev/null || true
+    fi
+}
+
 apply_usb() {
     STATE="$1"
     legacy_cleanup
@@ -811,7 +883,11 @@ apply_lte() {
             write_profiles
             save_config
             if nmcli connection up lte; then
-                echo "LTE: ON (APN: ${MODEM_APN:-auto})"
+                if [ -n "$MODEM_APN" ]; then
+                    echo "LTE: ON (APN: ${MODEM_APN})"
+                else
+                    echo "LTE: ON (APN: auto; if the call connects but passes no traffic, pin one with 'set-apn <apn>')"
+                fi
             else
                 # Normal at boot: the modem is still registering and the SIM may
                 # not be seen yet.  The profile now has autoconnect=true, so NM
@@ -916,6 +992,10 @@ case "$1" in
         run_step usb apply_usb "${USB_MODE}"
         run_step lte apply_lte "${LTE_MODE}"
         run_step wifi apply_wifi "${WIFI_MODE}"
+        # Marks the boot step as done.  The NetworkManager drop-in uses it so that
+        # "net-ctl.sh repair" does not run beside the boot step itself (that would
+        # apply ap mode twice, with two driver reloads).
+        touch "$RUN_DIR/boot-ok"
         ;;
     wifi)
         [ -n "$2" ] || { print_help >&2; exit 1; }
@@ -971,6 +1051,9 @@ case "$1" in
     status)
         show_status
         ;;
+    repair)
+        repair_network
+        ;;
     help|-h|--help)
         print_help
         ;;
@@ -998,6 +1081,17 @@ ExecStart=/usr/local/bin/net-ctl.sh --boot
 
 [Install]
 WantedBy=multi-user.target
+EOF
+
+# A NetworkManager restart re-creates br0 (the AP interface then drops out of the
+# bridge) and does not bring back the station, whose profile is not on
+# autoconnect - the LAN ends up without DHCP and the AP without a LAN.  Re-assert
+# the saved setup once NetworkManager is back; the guard keeps this out of the
+# first boot, where net-ctl.service applies the same configuration itself.
+mkdir -p /etc/systemd/system/NetworkManager.service.d
+cat << 'EOF' > /etc/systemd/system/NetworkManager.service.d/net-ctl-repair.conf
+[Service]
+ExecStartPost=-/bin/sh -c 'sleep 5; [ -f /run/net-ctl/boot-ok ] && timeout 90 /usr/local/bin/net-ctl.sh repair || true'
 EOF
 
 systemctl enable net-ctl.service
