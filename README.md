@@ -278,6 +278,7 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   | `net-ctl.sh repair` | re-asserts the saved setup after a NetworkManager restart: the bridge's address and ports, the station, the AP membership of `br0`, the data call |
   | `net-ctl.sh watchdog` | done by a timer: restarts the Wi-Fi when the firmware stopped passing frames or the AP is gone (see the firmware section) |
   | `net-ctl.sh status` | shows the modes, the interfaces and the modem state (operator, network, signal, IMEI, SIM, data call) |
+  | `net-ctl.sh help` | prints the usage |
 
   Each mode owns its autoconnect flag: the `lte` profile and exactly one of the
   `usb-port`/`usb-wan` pair are written with `autoconnect=true` for the mode that
