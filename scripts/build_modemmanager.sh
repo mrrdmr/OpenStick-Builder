@@ -60,6 +60,16 @@ elif [ ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
     exit 1
 fi
 
+# Commands inside the chroot run with a clean environment: chroot inherits the
+# caller's HOME and PATH, and on a build runner HOME points at a directory that
+# does not exist inside the chroot.
+chroot_run() {
+    chroot "${CHROOT}" ${QEMU} /usr/bin/env -i \
+        HOME=/root TERM=dumb DEBIAN_FRONTEND=noninteractive \
+        PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        /bin/sh -c "$1"
+}
+
 # Packages the build needs inside the chroot. They are purged again below so the
 # image does not carry compilers, headers or pkg-config files.
 MM_BUILD_DEPS="build-essential meson ninja-build pkg-config gettext"
@@ -102,11 +112,10 @@ tar -xJf "${BUILD}/ModemManager.tar.xz" -C "${MM_SRC}/src" --strip-components=1
 # outstanding (see the patch for details)
 patch -d "${MM_SRC}/src" -p1 < "${HERE}/patches/modemmanager-${MM_VERSION}-skip-preferred-networks.patch"
 
-chroot "${CHROOT}" ${QEMU} /bin/sh -c \
-    "apt-get update -qqy && apt-get install -qqy --no-install-recommends ${MM_BUILD_DEPS} ${MM_DEV}"
+chroot_run "apt-get update -qqy && apt-get install -qqy --no-install-recommends ${MM_BUILD_DEPS} ${MM_DEV}"
 
 # Native build, so no cross file: meson and the compiler are the chroot's own.
-chroot "${CHROOT}" ${QEMU} /bin/sh -c "
+chroot_run "
     set -e
     cd ${SRC_IN_CHROOT}
     meson setup build src \
@@ -123,7 +132,7 @@ install -m 0755 "${MM_SRC}/build/src/ModemManager" "${DIST}/usr/sbin/ModemManage
 # A cross build could not be checked this way, which is how a GLIBC_2.42 binary
 # ended up in an image that ships glibc 2.41.
 sh "${HERE}/check-glibc.sh" "${CHROOT}" "${DIST}/usr/sbin/ModemManager"
-version_out=$(chroot "${CHROOT}" ${QEMU} "${SRC_IN_CHROOT}/build/src/ModemManager" --version 2>&1 | head -1)
+version_out=$(chroot_run "${SRC_IN_CHROOT}/build/src/ModemManager --version" 2>&1 | head -1)
 case "${version_out}" in
     *"ModemManager ${MM_VERSION}"*)
         echo "ModemManager ${MM_VERSION}: runs in the chroot (${version_out})" ;;
@@ -138,7 +147,6 @@ echo "ModemManager ${MM_VERSION}: $(wc -c < "${DIST}/usr/sbin/ModemManager") byt
 # Drop the build dependencies and the source again: the runtime libraries stay,
 # and the distro's modemmanager package depends on them.
 rm -rf "${MM_SRC}"
-chroot "${CHROOT}" ${QEMU} /bin/sh -c \
-    "apt-get purge -qqy ${MM_BUILD_DEPS} ${MM_DEV} && apt-get autoremove --purge -qqy && apt-get clean && rm -rf /var/lib/apt/lists/*"
+chroot_run "apt-get purge -qqy ${MM_BUILD_DEPS} ${MM_DEV} && apt-get autoremove --purge -qqy && apt-get clean && rm -rf /var/lib/apt/lists/*"
 
 rm -rf "${BUILD}"
