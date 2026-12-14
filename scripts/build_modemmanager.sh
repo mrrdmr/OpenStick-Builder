@@ -72,6 +72,12 @@ chroot_run() {
 
 # Packages the build needs inside the chroot. They are purged again below so the
 # image does not carry compilers, headers or pkg-config files.
+#
+# systemd.pc and udev.pc are what meson looks up for the unit directory, and
+# Debian 13 moved them out of libsystemd-dev into a separate systemd-dev package
+# (older distributions keep them in libsystemd-dev, which is in MM_DEV anyway).
+# Without the .pc file meson stops with
+#   systemd required but not found, please provide a valid systemd user unit dir
 MM_BUILD_DEPS="build-essential meson ninja-build pkg-config gettext"
 MM_DEV="libglib2.0-dev libqmi-glib-dev libmbim-glib-dev libqrtr-glib-dev \
     libgudev-1.0-dev libpolkit-gobject-1-dev libdbus-1-dev libsystemd-dev libc6-dev"
@@ -112,7 +118,15 @@ tar -xJf "${BUILD}/ModemManager.tar.xz" -C "${MM_SRC}/src" --strip-components=1
 # outstanding (see the patch for details)
 patch -d "${MM_SRC}/src" -p1 < "${HERE}/patches/modemmanager-${MM_VERSION}-skip-preferred-networks.patch"
 
-chroot_run "apt-get update -qqy && apt-get install -qqy --no-install-recommends ${MM_BUILD_DEPS} ${MM_DEV}"
+chroot_run "set -e
+    apt-get update -qqy
+    pkgs='${MM_BUILD_DEPS} ${MM_DEV}'
+    if apt-cache policy systemd-dev 2>/dev/null | grep -q 'Candidate: [0-9a-zA-Z]'; then
+        pkgs=\"\$pkgs systemd-dev\"
+    fi
+    apt-get install -qqy --no-install-recommends \$pkgs
+    printf '%s\n' \$pkgs > ${SRC_IN_CHROOT}/deps.txt"
+
 
 # Native build, so no cross file: meson and the compiler are the chroot's own.
 chroot_run "
@@ -145,8 +159,9 @@ esac
 echo "ModemManager ${MM_VERSION}: $(wc -c < "${DIST}/usr/sbin/ModemManager") bytes -> dist/usr/sbin/ModemManager"
 
 # Drop the build dependencies and the source again: the runtime libraries stay,
-# and the distro's modemmanager package depends on them.
+# and the distro's modemmanager package depends on them. The list comes from
+# deps.txt, so a conditional package (systemd-dev) is removed as well.
+chroot_run "apt-get purge -qqy \$(cat ${SRC_IN_CHROOT}/deps.txt) && apt-get autoremove --purge -qqy && apt-get clean && rm -rf /var/lib/apt/lists/*"
 rm -rf "${MM_SRC}"
-chroot_run "apt-get purge -qqy ${MM_BUILD_DEPS} ${MM_DEV} && apt-get autoremove --purge -qqy && apt-get clean && rm -rf /var/lib/apt/lists/*"
 
 rm -rf "${BUILD}"
