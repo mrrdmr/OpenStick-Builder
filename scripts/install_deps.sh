@@ -14,6 +14,7 @@ apt install -y \
     android-sdk-libsparse-utils \
     autoconf \
     automake \
+    binutils \
     binfmt-support \
     cmake \
     debian-archive-keyring \
@@ -25,6 +26,7 @@ apt install -y \
     gcc-arm-none-eabi \
     libtool \
     make \
+    patch \
     pkg-config \
     python3-cryptography \
     python3-pyasn1-modules \
