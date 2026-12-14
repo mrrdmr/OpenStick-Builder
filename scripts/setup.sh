@@ -6,7 +6,7 @@ export DEBCONF_NONINTERACTIVE_SEEN=true
 # ==============================================================================
 # Default user settings (can be changed later via net-ctl.sh or /etc/net-ctl.conf)
 # ==============================================================================
-MODEM_APN=""                  # Carrier APN (empty = automatic)
+MODEM_APN="internet"          # Carrier APN ("" = let the network choose; many operators need internet)
 DEFAULT_LTE_MODE="on"         # Default LTE state on first boot: on | off
 DEFAULT_USB_MODE="lan"        # Default USB mode on first boot: lan | wan
 
@@ -215,7 +215,11 @@ STA_SSID="Home-WiFi"
 STA_PASS="HomePassword"
 USB_MODE="lan"
 LTE_MODE="on"
-MODEM_APN=""
+# Most operators, the Russian ones included, need an explicit APN; leaving it
+# empty asks the network to choose, which some of them answer with a call that
+# connects, gets an address and passes no traffic at all.  "internet" is the
+# APN those operators use; "set-apn auto" brings the empty value back.
+MODEM_APN="internet"
 
 [ -f "$CONF_FILE" ] && . "$CONF_FILE"
 
@@ -279,6 +283,18 @@ write_profiles() {
         LTE_AUTOCONNECT=false
     fi
 
+    # The same for the two usb0 profiles: exactly one of them is the mode, and
+    # the one that is not must stay inactive.  With autoconnect fixed to true on
+    # usb-port (as it was) a device saved in "usb wan" would come back from a
+    # reboot as "usb lan" and nobody would notice.
+    if [ "${USB_MODE:-lan}" = "wan" ]; then
+        USB_PORT_AUTOCONNECT=false
+        USB_WAN_AUTOCONNECT=true
+    else
+        USB_PORT_AUTOCONNECT=true
+        USB_WAN_AUTOCONNECT=false
+    fi
+
     cat << NMEOF > "$NM_DIR/lan-bridge.nmconnection"
 [connection]
 id=lan-bridge
@@ -307,7 +323,7 @@ type=ethernet
 interface-name=usb0
 master=$BR
 slave-type=bridge
-autoconnect=${USB_AUTOCONNECT:-true}
+autoconnect=$USB_PORT_AUTOCONNECT
 
 [ethernet]
 
@@ -328,7 +344,7 @@ NMEOF
 id=usb-wan
 type=ethernet
 interface-name=usb0
-autoconnect=false
+autoconnect=$USB_WAN_AUTOCONNECT
 
 [ethernet]
 
@@ -761,23 +777,24 @@ apply_usb() {
     STATE="$1"
     legacy_cleanup
     case "$STATE" in
-        lan)
+        lan|wan)
+            # Both branches are the same three steps: store the mode, write the
+            # profiles (which sets autoconnect on exactly one of usb-port and
+            # usb-wan), then let NM switch to it.
+            USB_MODE="$STATE"
             write_profiles
-            nmcli connection down usb-wan 2>/dev/null || true
-            ensure_bridge || return 1
-            nmcli connection up usb-port 2>/dev/null || true
-            USB_MODE="lan"
             save_config
-            echo "USB: LAN mode (usb0 is a port of ${BR}, ${LAN_ADDR}/24, the host gets an address)"
-            ;;
-        wan)
-            write_profiles
-            nmcli connection down usb-port 2>/dev/null || true
-            nmcli connection up usb-wan 2>/dev/null || true
-            ensure_bridge || true
-            USB_MODE="wan"
-            save_config
-            echo "USB: WAN mode (usb0 is an uplink; LAN clients are NATed to it)"
+            if [ "$STATE" = "lan" ]; then
+                nmcli connection down usb-wan 2>/dev/null || true
+                ensure_bridge || return 1
+                nmcli connection up usb-port 2>/dev/null || true
+                echo "USB: LAN mode (usb0 is a port of ${BR}, ${LAN_ADDR}/24, the host gets an address)"
+            else
+                nmcli connection down usb-port 2>/dev/null || true
+                nmcli connection up usb-wan 2>/dev/null || true
+                ensure_bridge || true
+                echo "USB: WAN mode (usb0 is an uplink; LAN clients are NATed to it)"
+            fi
             ;;
         *)
             echo "Invalid USB mode: $STATE (expected: lan | wan)" >&2
@@ -937,7 +954,11 @@ case "$1" in
         apply_lte "$2"
         ;;
     set-apn)
-        MODEM_APN="${2:-}"
+        # "auto" (or no argument) hands the APN choice back to the network.
+        case "${2:-}" in
+            auto|"") MODEM_APN="" ;;
+            *) MODEM_APN="$2" ;;
+        esac
         save_config
         if [ "$LTE_MODE" = "on" ]; then
             apply_lte "off"

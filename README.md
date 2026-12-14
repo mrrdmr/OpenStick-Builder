@@ -258,7 +258,7 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   | `WIFI_SSID`, `WIFI_PASS`, `WIFI_CHANNEL` | hotspot name, password (at least 8 characters), channel | `OpenStick`, `12345678`, `6` |
   | `STA_SSID`, `STA_PASS` | network the station uses as uplink | `Home-WiFi`, `HomePassword` |
   | `USB_MODE` | `lan` or `wan` | `lan` |
-  | `LTE_MODE`, `MODEM_APN` | LTE state and APN (empty: left to the network - set it when the call connects but no traffic passes) | `on`, empty |
+  | `LTE_MODE`, `MODEM_APN` | LTE state and APN (`set-apn auto` empties it and leaves the choice to the network) | `on`, `internet` |
 
   Change these on the device instead of editing the image:
 
@@ -276,6 +276,13 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   | `net-ctl.sh lte off` | deactivates the connection and its autoconnect, ending the data call and clearing `wwan0` |
   | `net-ctl.sh set-apn [apn]` | stores the APN and reconnects when LTE is on |
   | `net-ctl.sh status` | shows the modes, the interfaces and the modem state (operator, network, signal, IMEI, SIM, data call) |
+
+  Each mode owns its autoconnect flag: the `lte` profile and exactly one of the
+  `usb-port`/`usb-wan` pair are written with `autoconnect=true` for the mode that
+  is stored, the others with `false`. That is what makes a saved configuration
+  come back after a reboot instead of silently falling back to the defaults -
+  previously `usb wan` returned as `usb lan`, and the LTE call was dropped
+  because it was only started by the boot step, before the modem registers.
 
   `net-ctl.sh` re-executes itself through `sudo` when started as a normal user,
   so no full path and no manual `sudo` are needed. The same applies to
@@ -304,12 +311,17 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   internet through the modem - no extra routing rule is needed, because
   NetworkManager masquerades `192.168.5.0/24` to whatever default route exists.
 
-  An empty APN means "let the network decide", and some operators do not answer
-  that request: the call then connects, `wwan0` gets an address, and **no packet
-  comes back** (`RX: 0` on the interface, `ping -I wwan0` at 100% loss) while the
-  modem and the bearer both look healthy. MegaFon RUS for example needs
-  `net-ctl.sh set-apn internet`; the APN is stored in `/etc/net-ctl.conf` as
-  `MODEM_APN` and survives a reboot.
+  The APN defaults to `internet`, the name the Russian operators (MegaFon
+  included) use for their public data APN, so a fresh image comes up with a
+  working call. Set the operator's own value with `net-ctl.sh set-apn <apn>`;
+  it is stored in `/etc/net-ctl.conf` as `MODEM_APN` and survives a reboot.
+
+  Leaving the APN empty (`net-ctl.sh set-apn auto`) asks the network to decide,
+  and some operators do not answer that request: the call connects, `wwan0` gets
+  an address, and **no packet comes back** (`RX: 0` on the interface,
+  `ping -I wwan0` at 100% loss) while the modem and the bearer both look healthy.
+  That is the one case where the state looks fine and the data call is dead, so
+  it is worth knowing about; `set-apn internet` brings it back.
 
   ModemManager is the only user of the modem's QMI port on purpose. The UFI001C
   modem firmware only passes IP packets for a data call whose WDS client was
