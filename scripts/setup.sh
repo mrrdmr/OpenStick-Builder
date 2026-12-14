@@ -129,6 +129,13 @@ systemctl enable NetworkManager.service
 # LAN bridge, and starts hostapd for both ap and ap+sta.  There is still no
 # hostapd unit - the AP is part of net-ctl.sh's own mode handling and is stopped
 # again by `wifi ap|sta|off`.
+#
+# The package ships hostapd.service enabled, and that unit is skipped only
+# because /etc/hostapd/hostapd.conf does not exist (ConditionFileNotEmpty).  Left
+# enabled it is a trap: the moment that file appears, the unit starts a second
+# hostapd on wlan0 next to the one net-ctl.sh owns.  Turn it off explicitly
+# instead of relying on a file being absent.
+systemctl disable hostapd.service 2>/dev/null || true
 
 # Persistent configuration file for net-ctl.sh
 cat << EOF > /etc/net-ctl.conf
@@ -143,6 +150,16 @@ LTE_MODE='${DEFAULT_LTE_MODE}'
 MODEM_APN='${MODEM_APN}'
 EOF
 chmod 0600 /etc/net-ctl.conf
+
+# Translations: this is a single-user appliance that generates only the en_US
+# locale, so the message catalogs of the other 100 locales are dead weight (39 MiB
+# of /usr/share/locale on a 3.3 GiB rootfs).  Keep English, drop the rest; an
+# explicit LC_ALL/LANG in another language still works, it just falls back to
+# English messages.
+if [ -d /usr/share/locale ]; then
+    find /usr/share/locale -mindepth 1 -maxdepth 1 -type d \
+        ! -name 'en' ! -name 'en_*' ! -name 'C' -exec rm -rf {} +
+fi
 
 # Keep the modem's A2 power domain up.  Without this, bam-dmux votes A2 down one
 # second after the last TX; the modem power-collapses, bam_dmux_pm_quiesce()
