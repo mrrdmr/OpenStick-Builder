@@ -47,6 +47,20 @@ This has been tested to work on **Ubuntu 22.04** and on the GitHub Actions `ubun
   ```shell
   sudo scripts/build_gt.sh
   ```
+- build ModemManager
+
+  upstream ModemManager 1.24.0 with the UFI001C patch (skip the preferred-networks
+  request, which the modem firmware never answers). It is built **inside** the arm64
+  chroot through qemu, so the compiler and the libc are the ones of the image.
+  A cross build links the host's libc instead: that is how an image once shipped a
+  `ModemManager` that required `GLIBC_2.42` while Debian 13 provides 2.41, and the
+  binary could not start at all. Both `build_gt.sh` and `build_modemmanager.sh` now
+  run [`scripts/check-glibc.sh`](scripts/check-glibc.sh), which fails the build when
+  a staged binary needs a newer glibc than the chroot has, and the ModemManager
+  build additionally executes the binary in the chroot before staging it.
+  ```shell
+  sudo scripts/build_modemmanager.sh
+  ```
 - create images
 
   builds the sparse fastboot images (`files/boot.bin`, `files/rootfs.bin`) and the raw
@@ -65,6 +79,16 @@ The generated firmware files will be stored under the `files` directory
 
 ## Customizations
 Edit [`scripts/setup.sh`](scripts/setup.sh) to add/remove packages. Note that this script is running inside the `chroot` environment.
+
+What the image deliberately leaves out, to keep it small and its boot deterministic:
+
+- the message catalogs of every locale except English (`/usr/share/locale`, 39 MiB);
+  the image generates only `en_US.UTF-8`, other locales still work but fall back to
+  English messages;
+- `hostapd.service` is disabled: the access point belongs to `net-ctl.sh`, which runs
+  hostapd on its own configuration under `/run/net-ctl`. With the package unit left
+  enabled, an `/etc/hostapd/hostapd.conf` appearing later would start a second hostapd
+  on the same interface.
 
 ## Firmware Installation
 > [!WARNING]  
