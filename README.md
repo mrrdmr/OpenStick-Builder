@@ -276,6 +276,7 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   | `net-ctl.sh lte off` | deactivates the connection and its autoconnect, ending the data call and clearing `wwan0` |
   | `net-ctl.sh set-apn [apn]` | stores the APN and reconnects when LTE is on |
   | `net-ctl.sh repair` | re-asserts the saved setup after a NetworkManager restart: the bridge's address and ports, the station, the AP membership of `br0`, the data call |
+  | `net-ctl.sh watchdog` | done by a timer: restarts the Wi-Fi when the firmware stopped passing frames or the AP is gone (see the firmware section) |
   | `net-ctl.sh status` | shows the modes, the interfaces and the modem state (operator, network, signal, IMEI, SIM, data call) |
 
   Each mode owns its autoconnect flag: the `lte` profile and exactly one of the
@@ -378,6 +379,39 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   armed: `rx_tearing_down=0`, 32 slots submitted, `pc_state=1`,
   `pm_suspend_attempts=0`.
 
+
+- The AP stays "enabled" but stops working (wedged Wi-Fi firmware)
+
+  This one looks healthy from every angle but the clients: hostapd says
+  `AP-ENABLED`, `iw` reports `type AP`, the SSID may still be visible, and yet
+  nobody can join or pass traffic. The kernel log is the only place that shows
+  it:
+
+  ```
+  wcn36xx: ERROR hal_remove_stakey response failed err=5
+  wcn36xx: ERROR Failed to flush hardware tx queues
+  ```
+
+  `net-ctl.sh` watches for exactly those lines (and for `hal_delete_bss ...
+  failed`, `Too many open files in system`) once a minute from
+  `net-wifi-watchdog.timer`, and re-applies the saved Wi-Fi mode - which is the
+  driver reload described below - when they show up or when hostapd/the AP
+  interface is gone. A recovery is allowed at most once per five minutes and at
+  most three times in a row; after that it stops and says a reboot is needed,
+  because a firmware that dies this often is not going to be cured by another
+  reload. Nothing is lost if the timer is late: `net-ctl.sh wifi ap|ap+sta`
+  does the same thing by hand.
+
+  Two details that cost time when reading the logs:
+
+  - `wcn36xx: WARNING BSS or STA with addr <mac> not found` every 20 seconds is
+    **not** this failure. It appears in a perfectly healthy state too (observed
+    for 20 minutes for a MAC that belonged to no associated client: the client,
+    a phone, had rotated its randomized MAC). The watchdog deliberately ignores
+    it;
+  - the reload itself logs key errors, so the watchdog looks only at what was
+    logged *after* the previous recovery. Without that it recovered on its own
+    log lines and escalated to "reboot recommended" while the AP was fine.
 
 - Hotspot up but no client can join
 

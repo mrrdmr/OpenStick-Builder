@@ -232,6 +232,7 @@ net-ctl.sh - Wi-Fi, USB & LTE control
   lte <on|off>
   set-apn [apn|auto]
   repair                     re-assert the saved setup after a NetworkManager restart
+  watchdog                   (timer) restart Wi-Fi if the firmware stopped passing frames
   status | help
 
 The LAN is the bridge br0 (192.168.5.1/24): usb0 and the AP are its ports, so
@@ -845,6 +846,86 @@ repair_network() {
     fi
 }
 
+# The wcn36xx firmware can stop passing frames while hostapd still reports
+# AP-ENABLED: the SSID stops being usable, and the kernel log shows key/BSS
+# failures.  Only those failures are a signal - "BSS or STA with addr ... not
+# found" appears in a perfectly healthy state too (it spammed every 20 s for a
+# client that was associated and passing traffic), so it must not trigger a
+# recovery.
+FW_WEDGED_RE='Failed to flush hardware tx queues|hal_remove_stakey response failed|hal_delete_bss .*failed|Too many open files in system'
+
+firmware_wedged() {
+    # The window starts after the last recovery, not five minutes back: reloading
+    # the driver logs key errors of its own, and they must not count as a new
+    # failure (that made the watchdog recover in a loop, and it gave up with
+    # "reboot recommended" while the AP was fine).
+    SINCE="${WATCHDOG_SINCE:-}"
+    if [ -z "$SINCE" ] && [ -f "$RUN_DIR/last-recovery" ]; then
+        SINCE="@$(cat "$RUN_DIR/last-recovery" 2>/dev/null || echo 0)"
+    fi
+    journalctl -k -b --since "${SINCE:--5 min}" --no-pager 2>/dev/null | grep -qE "$FW_WEDGED_RE"
+}
+
+# Run from a timer: bring the Wi-Fi back when the AP is gone or the firmware has
+# wedged, at most once per WATCHDOG_COOLDOWN seconds and at most three times in a
+# row - a firmware that keeps dying needs a reboot, not another reload.
+watchdog() {
+    case "${WIFI_MODE}" in
+        ap|sta|ap+sta) ;;
+        *) return 0 ;;
+    esac
+    [ -d "/sys/class/net/$UPLINK" ] || return 0
+
+    AP_IFACE=$UPLINK
+    [ "$WIFI_MODE" = "ap+sta" ] && AP_IFACE=$VIF
+
+    REASON=""
+    if [ "$WIFI_MODE" != "sta" ]; then
+        if ! pid_alive "$HOSTAPD_PID"; then
+            REASON="hostapd is not running"
+        elif ! iw dev "$AP_IFACE" info 2>/dev/null | grep -q 'type AP'; then
+            REASON="$AP_IFACE is not in AP mode"
+        fi
+    fi
+    [ -n "$REASON" ] || { firmware_wedged && REASON="the firmware stopped passing frames"; }
+
+    if [ -z "$REASON" ]; then
+        # Forget the failure history only after an hour of stable work: wiping it
+        # on every healthy run (the AP looks fine between wedges - only the log
+        # shows the failure) let a firmware that dies every minute be reloaded
+        # forever instead of reaching the give-up limit.
+        if [ -f "$RUN_DIR/last-recovery" ]; then
+            NOW=$(date +%s)
+            LAST=$(cat "$RUN_DIR/last-recovery" 2>/dev/null || echo 0)
+            if [ $((NOW - LAST)) -gt 3600 ]; then
+                rm -f "$RUN_DIR/recovery-count" "$RUN_DIR/last-recovery"
+            fi
+        fi
+        return 0
+    fi
+
+    mkdir -p "$RUN_DIR"
+    NOW=$(date +%s)
+    if [ -f "$RUN_DIR/last-recovery" ]; then
+        LAST=$(cat "$RUN_DIR/last-recovery" 2>/dev/null || echo 0)
+        if [ $((NOW - LAST)) -lt "${WATCHDOG_COOLDOWN:-300}" ]; then
+            return 0
+        fi
+    fi
+    COUNT=$(cat "$RUN_DIR/recovery-count" 2>/dev/null || echo 0)
+    if [ "$COUNT" -ge 3 ]; then
+        echo "net-ctl: Wi-Fi failed again ($REASON); $COUNT recoveries in a row, reboot recommended" >&2
+        return 0
+    fi
+
+    echo "net-ctl: recovering Wi-Fi ($REASON)" >&2
+    echo $((COUNT + 1)) > "$RUN_DIR/recovery-count"
+    apply_wifi "$WIFI_MODE"
+    # Stamped after the recovery, so everything it logged is behind the window of
+    # the next check.
+    date +%s > "$RUN_DIR/last-recovery"
+}
+
 apply_usb() {
     STATE="$1"
     legacy_cleanup
@@ -1054,6 +1135,9 @@ case "$1" in
     repair)
         repair_network
         ;;
+    watchdog)
+        watchdog
+        ;;
     help|-h|--help)
         print_help
         ;;
@@ -1094,7 +1178,36 @@ cat << 'EOF' > /etc/systemd/system/NetworkManager.service.d/net-ctl-repair.conf
 ExecStartPost=-/bin/sh -c 'sleep 5; [ -f /run/net-ctl/boot-ok ] && timeout 90 /usr/local/bin/net-ctl.sh repair || true'
 EOF
 
+# The wcn36xx firmware can stop passing frames while hostapd still reports
+# AP-ENABLED: the SSID stays visible but nobody can join, and only the kernel log
+# shows key/BSS failures.  Nothing in the AP path notices that, so a timer checks
+# for it and restarts the Wi-Fi (net-ctl.sh watchdog handles the cooldown and
+# gives up after three recoveries in a row).
+cat << 'EOF' > /etc/systemd/system/net-wifi-watchdog.service
+[Unit]
+Description=Recover the Wi-Fi firmware if the AP stops passing frames
+After=net-ctl.service NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/net-ctl.sh watchdog
+EOF
+
+cat << 'EOF' > /etc/systemd/system/net-wifi-watchdog.timer
+[Unit]
+Description=Check the Wi-Fi firmware once a minute
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=60s
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+EOF
+
 systemctl enable net-ctl.service
+systemctl enable net-wifi-watchdog.timer
 
 # ==============================================================================
 # 7. Fast compressed swap in RAM (zram0: 100% RAM, lz4 via sysfs)
