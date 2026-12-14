@@ -268,6 +268,17 @@ write_profiles() {
     mkdir -p "$NM_DIR"
     chmod 0700 "$NM_DIR"
 
+    # The mode is always on, so the call has to come up whenever the modem is
+    # ready, not only at the boot step that starts it (at boot the modem is
+    # usually still registering, or the SIM is inserted later).  "lte off"
+    # flips this back to false, otherwise NM would re-activate the call right
+    # after "nmcli connection down lte".
+    if [ "${LTE_MODE:-on}" = "on" ]; then
+        LTE_AUTOCONNECT=true
+    else
+        LTE_AUTOCONNECT=false
+    fi
+
     cat << NMEOF > "$NM_DIR/lan-bridge.nmconnection"
 [connection]
 id=lan-bridge
@@ -362,7 +373,7 @@ NMEOF
 [connection]
 id=lte
 type=gsm
-autoconnect=false
+autoconnect=$LTE_AUTOCONNECT
 
 [gsm]
 ${MODEM_APN:+apn=${MODEM_APN}}
@@ -586,6 +597,24 @@ sta_channel() {
     fi
 }
 
+# Bringing the station up right after a driver reload or after the radio was
+# soft-blocked by "wifi off" is racy: wpa_supplicant still gets
+# CTRL-EVENT-SCAN-FAILED ret=-16 while the phy is being re-registered, the first
+# activation then runs into its own timeout and NM gives up.  One retry is
+# enough in practice, three cost nothing and cover a slow firmware start.
+connect_sta() {
+    i=1
+    while :; do
+        if nmcli connection up wifi-sta; then
+            return 0
+        fi
+        [ "$i" -ge 3 ] && return 1
+        echo "Wi-Fi: station activation failed, retrying ($i/3)" >&2
+        sleep 3
+        i=$((i + 1))
+    done
+}
+
 wait_sta_link() {
     i=0
     while [ "$i" -lt 40 ]; do
@@ -663,7 +692,7 @@ apply_wifi() {
             fi
             wait_for_ifaces || { echo "Wi-Fi: STA mode not applied, wlan0 is unavailable" >&2; return 1; }
             write_profiles
-            nmcli connection up wifi-sta || { echo "Wi-Fi: station did not connect (wrong credentials or no network?)" >&2; return 1; }
+            connect_sta || { echo "Wi-Fi: station did not connect (wrong credentials or no network?)" >&2; return 1; }
             WIFI_MODE="sta"
             save_config
             echo "Wi-Fi: STA mode (connected to ${STA_SSID})"
@@ -674,7 +703,7 @@ apply_wifi() {
             ensure_ap_unmanaged
             nmcli device set "$UPLINK" managed yes 2>/dev/null || true
             write_profiles
-            nmcli connection up wifi-sta || { echo "Wi-Fi: station did not connect (wrong credentials or no network?)" >&2; return 1; }
+            connect_sta || { echo "Wi-Fi: station did not connect (wrong credentials or no network?)" >&2; return 1; }
 
             if ! wait_sta_link; then
                 echo "Wi-Fi: station has no link, the AP channel cannot be derived" >&2
@@ -761,15 +790,22 @@ apply_lte() {
     STATE="$1"
     case "$STATE" in
         on)
-            write_profiles
-            nmcli connection up lte || { echo "LTE: connection failed (no network, SIM or signal?)" >&2; return 1; }
             LTE_MODE="on"
+            write_profiles
             save_config
-            echo "LTE: ON (APN: ${MODEM_APN:-auto})"
+            if nmcli connection up lte; then
+                echo "LTE: ON (APN: ${MODEM_APN:-auto})"
+            else
+                # Normal at boot: the modem is still registering and the SIM may
+                # not be seen yet.  The profile now has autoconnect=true, so NM
+                # starts the call as soon as the modem reports a network.
+                echo "LTE: modem is not ready yet (no SIM or no registration), autoconnect will start the call when it is" >&2
+            fi
             ;;
         off)
-            nmcli connection down lte 2>/dev/null || true
             LTE_MODE="off"
+            write_profiles
+            nmcli connection down lte 2>/dev/null || true
             save_config
             echo "LTE: OFF"
             ;;

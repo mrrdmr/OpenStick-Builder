@@ -258,7 +258,7 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   | `WIFI_SSID`, `WIFI_PASS`, `WIFI_CHANNEL` | hotspot name, password (at least 8 characters), channel | `OpenStick`, `12345678`, `6` |
   | `STA_SSID`, `STA_PASS` | network the station uses as uplink | `Home-WiFi`, `HomePassword` |
   | `USB_MODE` | `lan` or `wan` | `lan` |
-  | `LTE_MODE`, `MODEM_APN` | LTE state and APN (empty: chosen automatically) | `on`, empty |
+  | `LTE_MODE`, `MODEM_APN` | LTE state and APN (empty: left to the network - set it when the call connects but no traffic passes) | `on`, empty |
 
   Change these on the device instead of editing the image:
 
@@ -272,7 +272,8 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   | `net-ctl.sh set-sta <ssid> <password>` | new uplink credentials, applied at once in `sta` and `ap+sta` mode |
   | `net-ctl.sh usb lan` | `usb0` becomes a port of `br0` (`192.168.5.1/24`): the host gets an address from the stick and reaches it at `192.168.5.1` |
   | `net-ctl.sh usb wan` | `usb0` leaves the bridge and becomes an uplink: the stick gets an address from the host by DHCP and NATs its LAN clients to it |
-  | `net-ctl.sh lte on\|off` | activates or deactivates the `lte` connection; `off` also ends the data call and clears `wwan0` |
+  | `net-ctl.sh lte on` | activates the `lte` connection and keeps it on autoconnect, so it also comes up when the modem registers later |
+  | `net-ctl.sh lte off` | deactivates the connection and its autoconnect, ending the data call and clearing `wwan0` |
   | `net-ctl.sh set-apn [apn]` | stores the APN and reconnects when LTE is on |
   | `net-ctl.sh status` | shows the modes, the interfaces and the modem state (operator, network, signal, IMEI, SIM, data call) |
 
@@ -288,6 +289,27 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   `net-ctl.sh lte on\|off` and `set-apn` activate and deactivate that
   connection, and `net-ctl.sh status` reports operator, network, signal and
   the call.
+
+  With `LTE_MODE=on` the `lte` connection is written with `autoconnect=true`, so
+  the call comes up by itself as soon as the modem is registered - not only from
+  the boot step, which usually runs while the modem is still registering, and not
+  only when the SIM was already inserted at boot. That is why `lte on` does not
+  fail when the modem is not ready yet; it reports that instead. `lte off` writes
+  `autoconnect=false` before it drops the call, otherwise NetworkManager would
+  bring it straight back.
+
+  LTE is a *backup* uplink next to the station: `wlan0` gets route metric 200 and
+  `wwan0` 300, so Wi-Fi wins while it works. When the station goes away (out of
+  range, `wifi off`) the `wwan0` default route stays and the LAN keeps its
+  internet through the modem - no extra routing rule is needed, because
+  NetworkManager masquerades `192.168.5.0/24` to whatever default route exists.
+
+  An empty APN means "let the network decide", and some operators do not answer
+  that request: the call then connects, `wwan0` gets an address, and **no packet
+  comes back** (`RX: 0` on the interface, `ping -I wwan0` at 100% loss) while the
+  modem and the bearer both look healthy. MegaFon RUS for example needs
+  `net-ctl.sh set-apn internet`; the APN is stored in `/etc/net-ctl.conf` as
+  `MODEM_APN` and survives a reboot.
 
   ModemManager is the only user of the modem's QMI port on purpose. The UFI001C
   modem firmware only passes IP packets for a data call whose WDS client was
@@ -347,6 +369,20 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   delete already failed hangs on interface removal — and then soft-blocks the
   radio through rfkill and saves `WIFI_MODE='off'`, so the device comes up with
   Wi-Fi off after a reboot. Any `wifi ap|sta|ap+sta` unblocks it again.
+
+- `Wi-Fi: station did not connect` right after `wifi off` or a driver reload
+
+  The phy needs a moment to come back after the reload and the rfkill unblock:
+  wpa_supplicant logs `CTRL-EVENT-SCAN-FAILED ret=-16` (busy) for a few seconds,
+  and an activation that starts in that window runs into its own timeout. This
+  is a race, not a wrong password - `net-ctl.sh` retries the activation three
+  times a few seconds apart (`connect_sta`), so the message now means what it
+  says. Re-running the same command is still harmless.
+
+- LTE connects, has an address, but no traffic passes
+
+  See the APN note in the LTE section: check `ip -s link show wwan0` for
+  `RX: 0` and set the operator's APN with `net-ctl.sh set-apn`.
 
 - Default user
   
