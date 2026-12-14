@@ -6,11 +6,19 @@
 # port, which qmicli cannot do in one process (start-network must be its only WDS
 # action). See the LTE section of the README.
 #
-# The build is cross-compiled on the host against the libraries of the arm64
-# chroot created by scripts/debootstrap.sh (--sysroot, so the binary links the
-# glibc of the image and not the newer one of the build runner), the same way
-# scripts/build_gt.sh builds gt. The result replaces /usr/sbin/ModemManager of the distro package
-# when scripts/build_images.sh copies dist/ into the image; the udev rules, D-Bus
+# The build runs *inside* the arm64 chroot created by scripts/debootstrap.sh,
+# through qemu-user, so the compiler, the headers and the libc are the ones of
+# the image itself. It used to be cross-compiled on the build runner with
+# --sysroot; the linker then took the runner's libc, the binary required
+# GLIBC_2.42 while Debian 13 provides 2.41, and ModemManager in the image could
+# not start at all ("version `GLIBC_2.42' not found") - the image shipped with
+# no working ModemManager. A cross build also cannot be executed on the runner,
+# so nothing caught it. Both problems are gone with a native build: the binary is
+# checked against the chroot's glibc (scripts/check-glibc.sh) and executed there
+# before it is staged.
+#
+# The result replaces /usr/sbin/ModemManager of the distro package when
+# scripts/build_images.sh copies dist/ into the image; the udev rules, D-Bus
 # policies and the systemd unit keep coming from that package.
 #
 # CHROOT   arm64 rootfs directory (default: ./rootfs)
@@ -28,94 +36,109 @@ MM_URL=${MM_URL:-"https://deb.debian.org/debian/pool/main/m/modemmanager/modemma
 HERE=$(cd "$(dirname "$0")" && pwd)
 BUILD=$(pwd)/build-modemmanager
 DIST=$(pwd)/dist
+# The source lives inside the chroot so the chroot can see it; it is removed at
+# the end together with the build.
+SRC_IN_CHROOT=/tmp/mm-build
 
-# QEMU user mode: the static emulator is copied into the chroot when the
-# distribution provides it, otherwise the arm64 binaries run through the
-# binfmt_misc handler (see debootstrap.sh)
+if [ ! -d "${CHROOT}" ]; then
+    echo "build_modemmanager: no chroot at ${CHROOT} (run scripts/debootstrap.sh first)" >&2
+    exit 1
+fi
+
+# QEMU user mode: prefer the static emulator copied into the chroot, otherwise
+# rely on the kernel's binfmt_misc handler (see debootstrap.sh).
 QEMU=
 if [ -x "${CHROOT}/usr/bin/qemu-aarch64-static" ]; then
     QEMU=qemu-aarch64-static
+elif command -v qemu-aarch64-static >/dev/null 2>&1; then
+    cp "$(command -v qemu-aarch64-static)" "${CHROOT}/usr/bin/qemu-aarch64-static"
+    QEMU=qemu-aarch64-static
+    QEMU_COPIED=1
+elif [ ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
+    echo "build_modemmanager: no qemu-aarch64-static and no binfmt_misc handler for arm64" >&2
+    echo "                    install qemu-user-static" >&2
+    exit 1
 fi
 
-# Development packages of the target libraries. They are removed again below so
-# that the image does not carry headers or pkg-config files.
+# Packages the build needs inside the chroot. They are purged again below so the
+# image does not carry compilers, headers or pkg-config files.
+MM_BUILD_DEPS="build-essential meson ninja-build pkg-config gettext"
 MM_DEV="libglib2.0-dev libqmi-glib-dev libmbim-glib-dev libqrtr-glib-dev \
     libgudev-1.0-dev libpolkit-gobject-1-dev libdbus-1-dev libsystemd-dev libc6-dev"
 
-# Build tools on the host. udev.pc and systemd.pc are arch-independent and live
-# on the host; Debian ships them in systemd-dev, older distributions (Ubuntu
-# before 25.10) in libsystemd-dev.
-apt-get install -y --no-install-recommends gettext meson ninja-build patch xsltproc docbook-xsl
-if apt-cache policy systemd-dev 2>/dev/null | grep -q 'Candidate: [0-9a-zA-Z]'; then
-    apt-get install -y --no-install-recommends systemd-dev
-else
-    apt-get install -y --no-install-recommends libsystemd-dev
-fi
-
 # chroot mount points are set up by scripts/debootstrap.sh and taken down when
 # it exits, so they have to be provided here as well.
+MOUNTED=
 cleanup_mounts() {
     for a in proc sys dev/pts dev run; do
-        mountpoint -q "${CHROOT}/${a}" && umount "${CHROOT}/${a}" || true
+        if mountpoint -q "${CHROOT}/${a}"; then
+            umount "${CHROOT}/${a}" || true
+        fi
     done
+    if [ -n "${QEMU_COPIED:-}" ]; then
+        rm -f "${CHROOT}/usr/bin/qemu-aarch64-static" || true
+    fi
 }
 trap cleanup_mounts EXIT
-mountpoint -q "${CHROOT}/proc" || mount -t proc proc "${CHROOT}/proc/"
-mountpoint -q "${CHROOT}/sys" || mount -t sysfs sys "${CHROOT}/sys/"
-mountpoint -q "${CHROOT}/dev" || mount -o bind /dev/ "${CHROOT}/dev/"
-mountpoint -q "${CHROOT}/dev/pts" || mount -o bind /dev/pts/ "${CHROOT}/dev/pts/"
-mountpoint -q "${CHROOT}/run" || mount -t tmpfs tmpfs "${CHROOT}/run/"
+
+mountpoint -q "${CHROOT}/proc" || { mount -t proc proc "${CHROOT}/proc/"; MOUNTED=1; }
+mountpoint -q "${CHROOT}/sys" || { mount -t sysfs sys "${CHROOT}/sys/"; MOUNTED=1; }
+mountpoint -q "${CHROOT}/dev" || { mount -o bind /dev/ "${CHROOT}/dev/"; MOUNTED=1; }
+mountpoint -q "${CHROOT}/dev/pts" || { mount -o bind /dev/pts/ "${CHROOT}/dev/pts/"; MOUNTED=1; }
+mountpoint -q "${CHROOT}/run" || { mount -t tmpfs tmpfs "${CHROOT}/run/"; MOUNTED=1; }
 mkdir -p "${CHROOT}/run/lock"
 
-rm -rf "${BUILD}"
-mkdir -p "${BUILD}/src" "${DIST}/usr/sbin"
+MM_SRC="${CHROOT}${SRC_IN_CHROOT}"
+rm -rf "${BUILD}" "${MM_SRC}"
+mkdir -p "${BUILD}" "${MM_SRC}/src" "${DIST}/usr/sbin"
 
+# Fetch and verify the source on the host: the chroot needs no network tools,
+# and wget on the runner is already a dependency of debootstrap.sh.
 wget -O "${BUILD}/ModemManager.tar.xz" "${MM_URL}"
 echo "${MM_SHA256}  ${BUILD}/ModemManager.tar.xz" | sha256sum -c -
-# Both tarballs unpack to a single top-level directory, whatever its name is
-tar -xJf "${BUILD}/ModemManager.tar.xz" -C "${BUILD}/src" --strip-components=1
+tar -xJf "${BUILD}/ModemManager.tar.xz" -C "${MM_SRC}/src" --strip-components=1
 
 # The UFI001C firmware stops answering QMI while a preferred-networks request is
 # outstanding (see the patch for details)
-patch -d "${BUILD}/src" -p1 < "${HERE}/patches/modemmanager-${MM_VERSION}-skip-preferred-networks.patch"
+patch -d "${MM_SRC}/src" -p1 < "${HERE}/patches/modemmanager-${MM_VERSION}-skip-preferred-networks.patch"
 
 chroot "${CHROOT}" ${QEMU} /bin/sh -c \
-    "apt-get update -qqy && apt-get install -qqy --no-install-recommends ${MM_DEV}"
+    "apt-get update -qqy && apt-get install -qqy --no-install-recommends ${MM_BUILD_DEPS} ${MM_DEV}"
 
-cat > "${BUILD}/cross.txt" << EOF
-[binaries]
-c = ['aarch64-linux-gnu-gcc', '--sysroot=${CHROOT}']
-strip = 'aarch64-linux-gnu-strip'
-# without an explicit pkg-config meson reports "Pkg-config for machine host
-# machine not found" and fails the very first dependency lookup
-pkg-config = 'pkg-config'
-[host_machine]
-system = 'linux'
-cpu_family = 'aarch64'
-cpu = 'aarch64'
-endian = 'little'
-EOF
+# Native build, so no cross file: meson and the compiler are the chroot's own.
+chroot "${CHROOT}" ${QEMU} /bin/sh -c "
+    set -e
+    cd ${SRC_IN_CHROOT}
+    meson setup build src \
+        -Dintrospection=false -Dman=false -Dgtk_doc=false -Dbash_completion=false \
+        -Dtests=false -Dexamples=false -Dbuiltin_plugins=true \
+        -Dudevdir=/lib/udev -Dsystemd_suspend_resume=false -Dsystemd_journal=false
+    ninja -C build src/ModemManager
+    strip build/src/ModemManager
+"
 
-export PKG_CONFIG_LIBDIR="${CHROOT}/usr/lib/aarch64-linux-gnu/pkgconfig:${CHROOT}/usr/lib/pkgconfig:${CHROOT}/usr/share/pkgconfig"
-export PKG_CONFIG_PATH="/usr/share/pkgconfig"
-export PKG_CONFIG_SYSROOT_DIR="${CHROOT}"
+install -m 0755 "${MM_SRC}/build/src/ModemManager" "${DIST}/usr/sbin/ModemManager"
 
-# systemd is linked for journald logging only, which this image does not need
-# (ModemManager then logs to stdout, where the journal collects it as well);
-# there is no polkit daemon in the image, mmcli is run as root.
-meson setup "${BUILD}/build" "${BUILD}/src" --cross-file "${BUILD}/cross.txt" \
-    -Dintrospection=false -Dman=false -Dgtk_doc=false -Dbash_completion=false \
-    -Dtests=false -Dexamples=false -Dbuiltin_plugins=true \
-    -Dudevdir=/lib/udev -Dsystemd_suspend_resume=false -Dsystemd_journal=false
-ninja -C "${BUILD}/build" src/ModemManager
+# Guard: the binary has to be runnable on the image, and it has to actually run.
+# A cross build could not be checked this way, which is how a GLIBC_2.42 binary
+# ended up in an image that ships glibc 2.41.
+sh "${HERE}/check-glibc.sh" "${CHROOT}" "${DIST}/usr/sbin/ModemManager"
+version_out=$(chroot "${CHROOT}" ${QEMU} "${SRC_IN_CHROOT}/build/src/ModemManager" --version 2>&1 | head -1)
+case "${version_out}" in
+    *"ModemManager ${MM_VERSION}"*)
+        echo "ModemManager ${MM_VERSION}: runs in the chroot (${version_out})" ;;
+    *)
+        echo "build_modemmanager: the built binary does not run in the chroot:" >&2
+        echo "  ${version_out}" >&2
+        exit 1 ;;
+esac
 
-install -m 0755 "${BUILD}/build/src/ModemManager" "${DIST}/usr/sbin/ModemManager"
-aarch64-linux-gnu-strip "${DIST}/usr/sbin/ModemManager"
 echo "ModemManager ${MM_VERSION}: $(wc -c < "${DIST}/usr/sbin/ModemManager") bytes -> dist/usr/sbin/ModemManager"
 
-# Drop the development packages again: the runtime libraries stay, the distro's
-# modemmanager package depends on them.
+# Drop the build dependencies and the source again: the runtime libraries stay,
+# and the distro's modemmanager package depends on them.
+rm -rf "${MM_SRC}"
 chroot "${CHROOT}" ${QEMU} /bin/sh -c \
-    "apt-get purge -qqy ${MM_DEV} && apt-get autoremove --purge -qqy && apt-get clean && rm -rf /var/lib/apt/lists/*"
+    "apt-get purge -qqy ${MM_BUILD_DEPS} ${MM_DEV} && apt-get autoremove --purge -qqy && apt-get clean && rm -rf /var/lib/apt/lists/*"
 
 rm -rf "${BUILD}"

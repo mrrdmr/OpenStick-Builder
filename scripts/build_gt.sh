@@ -54,3 +54,8 @@ rm -rf dist/usr/share dist/usr/lib/cmake dist/usr/lib/pkgconfig \
     dist/usr/lib/*a dist/usr/bin/ga* dist/usr/bin/s* dist/usr/include
 
 cp -a configs/templates dist/etc/gt
+
+# Same guard as for ModemManager: gt is cross-compiled too, so nothing on the
+# runner can execute it.  Fail the build if it needs a newer glibc than the image
+# has, instead of shipping a binary that cannot start.
+sh "$(cd "$(dirname "$0")" && pwd)/check-glibc.sh" "${CHROOT}" dist/usr/bin/gt
