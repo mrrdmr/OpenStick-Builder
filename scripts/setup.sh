@@ -42,6 +42,7 @@ apt-get install -qqy --no-install-recommends \
     ca-certificates \
     dnsmasq-base \
     dropbear \
+    hostapd \
     iproute2 \
     iptables \
     iw \
@@ -102,6 +103,11 @@ EOF
 # usb0 as an uplink, lte = gsm call through ModemManager. "shared" lets NM run
 # its own DHCP server and NAT, so there is no bridge, no dnsmasq unit and no
 # hand-written networkd config.
+#
+# The one exception is wifi ap+sta: NM cannot activate the AP profile on the
+# second interface of this driver (see the long note in net-ctl.sh), so there
+# uap0 is hostapd's, and net-ctl.sh runs its own dnsmasq instance and iptables
+# NAT rules for it - same 192.168.4.1/24 subnet and credentials as plain ap.
 
 systemctl enable NetworkManager.service
 
@@ -110,9 +116,16 @@ systemctl enable NetworkManager.service
 # ==============================================================================
 # 6. Unified Network Control (Wi-Fi, USB LAN/WAN & LTE QMI)
 # ==============================================================================
-# NetworkManager runs its own wpa_supplicant (station and AP mode) and picks
-# the profiles up through `nmcli connection reload`, so the image ships no
-# hostapd/wpa_supplicant configuration of its own.
+# NetworkManager runs its own wpa_supplicant (station, and AP mode on wlan0) and
+# picks the profiles up through `nmcli connection reload`, so the image ships no
+# wpa_supplicant configuration of its own.  wpa_supplicant.service must stay
+# enabled: NM activates it over D-Bus, and a masked unit leaves every wifi
+# device "unavailable" (net-ctl.sh unmasks it defensively).
+#
+# wifi ap+sta is the exception and needs hostapd (installed above): the AP vif
+# is created and owned by net-ctl.sh, which writes a throwaway hostapd.conf and
+# dnsmasq.conf under /run/net-ctl.  There is still no hostapd unit - the AP is
+# part of net-ctl.sh's own mode handling, stopped again by `wifi ap|sta|off`.
 
 # Persistent configuration file for net-ctl.sh
 cat << EOF > /etc/net-ctl.conf
@@ -165,9 +178,10 @@ fi
 #     changes addresses, routes or DHCP on an interface NM manages
 #   - ModemManager is the only QMI client: nothing here opens the QMI port;
 #     the LTE call is NM's gsm connection, modem state is read through mmcli
-#   - the exceptions are the things NM does not do itself: the wcn36xx driver
-#     reload (firmware quirk), creating the extra uap0 AP interface, uap0's MAC
-#     address (NM keeps it: cloned-mac-address=preserve) and rfkill
+#   - the exception is ap+sta: NetworkManager cannot own the second interface
+#     on this driver, so the access point is hostapd, and this script owns the
+#     vifs, uap0's MAC, the DHCP server and the NAT rules for the AP subnet
+#     (see the long comment above ap_stack_start)
 CONF_FILE="/etc/net-ctl.conf"
 NM_DIR=/etc/NetworkManager/system-connections
 
@@ -187,7 +201,8 @@ MODEM_APN=""
 print_help() {
     cat << 'HELP'
 net-ctl.sh - Wi-Fi, USB & LTE control
-  wifi <ap|sta|ap+sta|off>
+  wifi <ap|sta|ap+sta|off>   (ap+sta: station via NetworkManager,
+                             access point via hostapd on uap0)
   set-ap <ssid> <pass> [ch]
   set-sta <ssid> <pass>
   usb <lan|wan>
@@ -395,23 +410,271 @@ reload_wcn36xx() {
     sleep 4
 }
 
+# Both AP and station modes need wpa_supplicant: NetworkManager starts it over
+# D-Bus.  A masked unit makes every wifi device "unavailable", and activation
+# then fails with "No suitable device found for this connection (device usb0 not
+# available because profile is not compatible with device (mismatching
+# interface name))" - a message about the *other* devices that says nothing
+# about the real cause.  One cheap check saves an hour of that.
+ensure_supplicant() {
+    ST=$(systemctl is-enabled wpa_supplicant.service 2>/dev/null || true)
+    if [ "$ST" = "masked" ]; then
+        echo "Wi-Fi: wpa_supplicant.service was masked, unmasking it" >&2
+        systemctl unmask wpa_supplicant.service >/dev/null 2>&1 || true
+        systemctl start wpa_supplicant.service >/dev/null 2>&1 || true
+    fi
+}
+
+# --- AP+STA: the access point cannot be NetworkManager ----------------------
+# The driver advertises "AP<=1 + managed<=1, total<=2, #channels<=1" and
+# mac80211 enforces a combination over the interfaces that are *open*:
+#
+#   - with the station already up, a second interface opened as a station is
+#     refused with EBUSY ("ip link set uap0 up" -> Device or resource busy).
+#   - "iw ... interface add uap0 type __ap" does not create an AP interface
+#     either: iw 6.9 rejects "type ap" and creates __ap as *managed*, so the
+#     interface is a second station and dies on the rule above.
+#   - wpa_supplicant, the supplicant NetworkManager uses, brings an interface
+#     up as a station first and switches to AP mode afterwards, so an AP profile
+#     can never be activated on that second interface (the log shows "Could not
+#     set interface uap0 flags (UP): Device or resource busy" and then "Failed
+#     to initialize driver interface").
+#
+# hostapd does the opposite order: it sets the interface type to AP while the
+# interface is still down and only then brings it up, which fits the
+# combination.  Verified on the stick: hostapd on uap0 reached AP-ENABLED on the
+# station's channel while wlan0 stayed associated to its AP.
+#
+# So: NetworkManager owns the station, hostapd owns uap0, and this script owns
+# uap0's address, its DHCP server and the NAT rules for the AP subnet.  The
+# subnet, SSID and password are the same as in plain ap mode, so a client does
+# not notice which of the two modes the stick is running.
+VIF=uap0
+UPLINK=wlan0
+AP_ADDR=192.168.4.1
+AP_NET=192.168.4.0/24
+AP_NM_CONF=/etc/NetworkManager/conf.d/99-net-ctl-ap.conf
+RUN_DIR=/run/net-ctl
+HOSTAPD_CONF=$RUN_DIR/hostapd.conf
+HOSTAPD_PID=$RUN_DIR/hostapd.pid
+HOSTAPD_LOG=$RUN_DIR/hostapd.log
+DNSMASQ_CONF=$RUN_DIR/dnsmasq.conf
+DNSMASQ_PID=$RUN_DIR/dnsmasq.pid
+DNSMASQ_LOG=$RUN_DIR/dnsmasq.log
+DNSMASQ_LEASE=$RUN_DIR/dnsmasq.leases
+
+pid_alive() {
+    [ -f "$1" ] && kill -0 "$(cat "$1" 2>/dev/null)" 2>/dev/null
+}
+
+# hostapd must go first and only ever with SIGTERM: killing it while a client is
+# associated wedges the firmware (hal_delete_bss err=16, after which the vif
+# cannot be removed and new vifs fail with EMFILE).
+stop_hostapd() {
+    if pid_alive "$HOSTAPD_PID"; then
+        PID=$(cat "$HOSTAPD_PID")
+        kill -TERM "$PID" 2>/dev/null || true
+        i=0
+        while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 20 ]; do
+            sleep 0.5
+            i=$((i + 1))
+        done
+        kill -0 "$PID" 2>/dev/null && echo "Wi-Fi: hostapd (pid $PID) did not exit" >&2
+    fi
+    rm -f "$HOSTAPD_PID"
+}
+
+stop_ap_dnsmasq() {
+    if pid_alive "$DNSMASQ_PID"; then
+        PID=$(cat "$DNSMASQ_PID")
+        kill -TERM "$PID" 2>/dev/null || true
+        i=0
+        while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 20 ]; do
+            sleep 0.5
+            i=$((i + 1))
+        done
+    fi
+    rm -f "$DNSMASQ_PID"
+}
+
+ap_nat_start() {
+    sysctl -qw net.ipv4.ip_forward=1 || true
+    iptables -t nat -C POSTROUTING -s "$AP_NET" -o "$UPLINK" -j MASQUERADE 2>/dev/null ||
+        iptables -t nat -A POSTROUTING -s "$AP_NET" -o "$UPLINK" -j MASQUERADE
+    iptables -C FORWARD -i "$VIF" -o "$UPLINK" -j ACCEPT 2>/dev/null ||
+        iptables -A FORWARD -i "$VIF" -o "$UPLINK" -j ACCEPT
+    iptables -C FORWARD -i "$UPLINK" -o "$VIF" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null ||
+        iptables -A FORWARD -i "$UPLINK" -o "$VIF" -m state --state RELATED,ESTABLISHED -j ACCEPT
+}
+
+# Delete every copy of each rule: a half-finished earlier run may have left
+# duplicates, and leaving one behind would silently keep NAT on.
+ap_nat_stop() {
+    while iptables -t nat -C POSTROUTING -s "$AP_NET" -o "$UPLINK" -j MASQUERADE 2>/dev/null; do
+        iptables -t nat -D POSTROUTING -s "$AP_NET" -o "$UPLINK" -j MASQUERADE 2>/dev/null || break
+    done
+    while iptables -C FORWARD -i "$VIF" -o "$UPLINK" -j ACCEPT 2>/dev/null; do
+        iptables -D FORWARD -i "$VIF" -o "$UPLINK" -j ACCEPT 2>/dev/null || break
+    done
+    while iptables -C FORWARD -i "$UPLINK" -o "$VIF" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null; do
+        iptables -D FORWARD -i "$UPLINK" -o "$VIF" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || break
+    done
+}
+
+ap_stack_stop() {
+    stop_hostapd
+    stop_ap_dnsmasq
+    ap_nat_stop
+}
+
+# uap0 created by hand is unknown to NM, which would try to manage it, fail on
+# the supplicant and leave the device unavailable next to hostapd's vif.
+ensure_ap_unmanaged() {
+    mkdir -p "$(dirname "$AP_NM_CONF")"
+    if ! grep -q "interface-name:${VIF}" "$AP_NM_CONF" 2>/dev/null; then
+        cat > "$AP_NM_CONF" << NMCMEOF
+# Written by net-ctl.sh: the AP vif belongs to hostapd in ap+sta mode.
+[keyfile]
+unmanaged-devices=interface-name:${VIF}
+NMCMEOF
+        chmod 0644 "$AP_NM_CONF"
+        nmcli general reload conf >/dev/null 2>&1 || systemctl reload NetworkManager >/dev/null 2>&1 || true
+        sleep 1
+    fi
+}
+
+# "hw_mode channel" of the current station link, or failure.  The single radio
+# allows AP and STA on one channel only, so the AP has to follow the station.
+sta_channel() {
+    FREQ=$(iw dev "$UPLINK" link 2>/dev/null | sed -n 's/.*freq: *\([0-9]*\).*/\1/p')
+    [ -n "$FREQ" ] || return 1
+    if [ "$FREQ" -ge 2400 ] && [ "$FREQ" -le 2500 ]; then
+        echo "g $(( (FREQ - 2407) / 5 ))"
+    elif [ "$FREQ" -ge 4900 ] && [ "$FREQ" -le 5900 ]; then
+        echo "a $(( (FREQ - 5000) / 5 ))"
+    else
+        return 1
+    fi
+}
+
+wait_sta_link() {
+    i=0
+    while [ "$i" -lt 40 ]; do
+        sta_channel >/dev/null 2>&1 && return 0
+        sleep 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
+ap_stack_start() {
+    ensure_ap_unmanaged
+    if ! wait_sta_link; then
+        echo "Wi-Fi: station has no link, the AP channel cannot be derived" >&2
+        return 1
+    fi
+    set -- $(sta_channel)
+    AP_HW=$1
+    AP_CH=$2
+
+    if ! iw dev "$UPLINK" interface add "$VIF" type __ap; then
+        echo "Wi-Fi: could not create $VIF (firmware wedged? see recover notes)" >&2
+        return 1
+    fi
+
+    # wlan0 already carries a locally administered 02: address, so rewriting the
+    # first octet kept it identical and the AP failed with "Name not unique on
+    # network" (the driver hands the phy address to the new interface).  Keep
+    # the vendor bytes, force the local bit and give uap0 a distinct tail.
+    ORIG_MAC=$(cat "/sys/class/net/$UPLINK/address" 2>/dev/null || true)
+    if [ -z "$ORIG_MAC" ] || [ "$ORIG_MAC" = "00:00:00:00:00:00" ]; then
+        AP_MAC="02:89:16:00:00:02"
+    else
+        AP_MAC="02:$(echo "$ORIG_MAC" | cut -d: -f2-4):00:02"
+    fi
+    case "$AP_MAC" in
+        ??:??:??:??:??:??) ;;
+        *) AP_MAC="02:89:16:00:00:02" ;;
+    esac
+    ip link set dev "$VIF" down 2>/dev/null || true
+    if ! ip link set dev "$VIF" address "$AP_MAC"; then
+        echo "Wi-Fi: could not give $VIF its own MAC ($AP_MAC)" >&2
+        return 1
+    fi
+    # Deliberately no "ip link set uap0 up" here: as a station-type interface it
+    # would be refused with EBUSY while wlan0 is open.  hostapd switches the type
+    # to AP first and brings the interface up itself.
+
+    mkdir -p "$RUN_DIR"
+    cat > "$HOSTAPD_CONF" << HAPEOF
+interface=$VIF
+driver=nl80211
+ssid=$WIFI_SSID
+hw_mode=$AP_HW
+channel=$AP_CH
+ieee80211n=1
+wpa=2
+wpa_passphrase=$WIFI_PASS
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+HAPEOF
+    chmod 0600 "$HOSTAPD_CONF"
+    rm -f "$HOSTAPD_PID"
+    if ! hostapd -B -P "$HOSTAPD_PID" -f "$HOSTAPD_LOG" "$HOSTAPD_CONF"; then
+        echo "Wi-Fi: hostapd failed to start (see $HOSTAPD_LOG)" >&2
+        return 1
+    fi
+
+    i=0
+    while [ "$i" -lt 30 ]; do
+        iw dev "$VIF" info 2>/dev/null | grep -q 'type AP' && break
+        sleep 0.5
+        i=$((i + 1))
+    done
+    if ! iw dev "$VIF" info 2>/dev/null | grep -q 'type AP'; then
+        echo "Wi-Fi: $VIF did not reach AP mode (see $HOSTAPD_LOG)" >&2
+        return 1
+    fi
+
+    ip addr replace "$AP_ADDR/24" dev "$VIF"
+
+    # bind-interfaces + except-interface=lo are required: NetworkManager runs
+    # its own dnsmasq instances (127.0.0.1, 192.168.5.1) and, in plain ap mode,
+    # another one on 192.168.4.1 - the two modes never run at the same time.
+    cat > "$DNSMASQ_CONF" << DMEOF
+interface=$VIF
+bind-interfaces
+except-interface=lo
+listen-address=$AP_ADDR
+dhcp-range=192.168.4.10,192.168.4.254,255.255.255.0,12h
+dhcp-option=option:router,$AP_ADDR
+dhcp-option=option:dns-server,$AP_ADDR
+dhcp-authoritative
+dhcp-leasefile=$DNSMASQ_LEASE
+DMEOF
+    if ! dnsmasq --conf-file="$DNSMASQ_CONF" --pid-file="$DNSMASQ_PID" --log-facility="$DNSMASQ_LOG"; then
+        echo "Wi-Fi: dnsmasq failed to start for $VIF (see $DNSMASQ_LOG)" >&2
+        return 1
+    fi
+    ap_nat_start
+    return 0
+}
+
 apply_wifi() {
     MODE="$1"
 
-    # Leaving a running AP for sta/off goes through a driver reload as well: on
-    # a firmware whose BSS delete already failed, "iw dev uap0 del" hangs inside
-    # the driver and "net-ctl.sh wifi off" never returned.
-    if [ "$MODE" = "sta" ] || [ "$MODE" = "off" ]; then
-        if [ -d /sys/class/net/uap0 ] || nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null | grep -q '^hotspot:'; then
-            reload_wcn36xx
-        fi
-    fi
+    # A running access point is always hostapd's: stop it (and its DHCP/NAT
+    # helpers) before the mode changes.
+    ap_stack_stop
+    ensure_supplicant
 
     case "$MODE" in
         off)
-            # Both profiles are already down (reload_wcn36xx above took care of
-            # that); blocking the radio through rfkill is the one switch NM
-            # respects and never overrides by itself.
+            # Blocking the radio through rfkill is the one switch NM respects and
+            # never overrides by itself.  The reload additionally drops any AP
+            # mode that was running through NM.
+            reload_wcn36xx
+            AP_IF=wlan0
             write_profiles
             set_rfkill_wifi 1
             WIFI_MODE="off"
@@ -430,6 +693,11 @@ apply_wifi() {
             echo "Wi-Fi: AP mode (SSID: ${WIFI_SSID}, ch: ${WIFI_CHANNEL}, 192.168.4.1/24)"
             ;;
         sta)
+            # A leftover uap0 cannot be deleted through rtnetlink (no
+            # del_virtual_intf in wcn36xx), so it only goes away with a reload.
+            if [ -d "/sys/class/net/$VIF" ]; then
+                reload_wcn36xx
+            fi
             wait_for_ifaces || { echo "Wi-Fi: STA mode not applied, wlan0 is unavailable" >&2; return 1; }
             write_profiles
             nmcli connection up wifi-sta || { echo "Wi-Fi: station did not connect (wrong credentials or no network?)" >&2; return 1; }
@@ -440,40 +708,21 @@ apply_wifi() {
         ap+sta)
             reload_wcn36xx
             wait_for_ifaces || { echo "Wi-Fi: AP+STA mode not applied, wlan0 is unavailable" >&2; return 1; }
-            AP_IF=uap0
+            AP_IF="$VIF"
             AP_CHANNEL=""
             write_profiles
             nmcli connection up wifi-sta || { echo "Wi-Fi: station did not connect (wrong credentials or no network?)" >&2; return 1; }
 
-            iw dev wlan0 interface add uap0 type __ap || { echo "Wi-Fi: could not create uap0" >&2; return 1; }
-            # wlan0 already carries a 02: address, so rewriting the first octet kept
-            # it identical and the AP failed with "Name not unique on network" (the
-            # driver hands the phy address to the new AP interface). Keep the vendor
-            # bytes, force the locally-administered bit and give uap0 a distinct tail.
-            ORIG_MAC=$(cat /sys/class/net/wlan0/address 2>/dev/null || true)
-            if [ -z "$ORIG_MAC" ] || [ "$ORIG_MAC" = "00:00:00:00:00:00" ]; then
-                AP_MAC="02:89:16:00:00:02"
-            else
-                AP_MAC="02:$(echo "$ORIG_MAC" | cut -d: -f2-4):00:02"
-            fi
-            case "$AP_MAC" in
-                ??:??:??:??:??:??) ;;
-                *) AP_MAC="02:89:16:00:00:02" ;;
-            esac
-            ip link set dev uap0 down
-            if ! ip link set dev uap0 address "$AP_MAC"; then
-                echo "Wi-Fi: could not give uap0 its own MAC ($AP_MAC)" >&2
-                ip link del uap0 2>/dev/null || true
+            if ! ap_stack_start; then
+                echo "Wi-Fi: AP+STA not applied, the access point did not come up" >&2
+                ap_stack_stop
+                reload_wcn36xx
                 return 1
             fi
-
-            # The single radio keeps following the station's channel; the hotspot
-            # profile leaves the channel open for exactly that reason.
-            nmcli connection up hotspot || { echo "Wi-Fi: hotspot failed to activate on uap0" >&2; ip link del uap0 2>/dev/null || true; return 1; }
-            CHAN=$(iw dev wlan0 info 2>/dev/null | awk '/channel/ {print $2}')
+            CHAN=$(iw dev "$VIF" info 2>/dev/null | awk '/channel/ {print $2}')
             WIFI_MODE="ap+sta"
             save_config
-            echo "Wi-Fi: AP+STA mode (STA: ${STA_SSID}, AP: ${WIFI_SSID} [${AP_MAC}] on ch ${CHAN:-sta})"
+            echo "Wi-Fi: AP+STA mode (STA: ${STA_SSID} on ch ${CHAN:-?}, AP: ${WIFI_SSID} [${AP_MAC}] on ${VIF}, ${AP_ADDR}/24, DHCP .10-.254)"
             ;;
         *)
             echo "Invalid Wi-Fi mode: $MODE (expected: ap | sta | ap+sta | off)" >&2
@@ -545,7 +794,14 @@ mm_value() {
 
 show_status() {
     echo "=== Network Status ==="
-    echo "Wi-Fi mode : ${WIFI_MODE} (AP: '${WIFI_SSID}' ch ${WIFI_CHANNEL}, STA: '${STA_SSID}')"
+    # In ap+sta the AP has no channel of its own: the single radio follows the
+    # station, so WIFI_CHANNEL (which only plain ap mode uses) would be a lie.
+    AP_DESC="ch ${WIFI_CHANNEL}"
+    if [ "$WIFI_MODE" = "ap+sta" ]; then
+        AP_CH_NOW=$(iw dev "$VIF" info 2>/dev/null | awk '/channel/ {print $2}')
+        AP_DESC="follows STA, ch ${AP_CH_NOW:-?}"
+    fi
+    echo "Wi-Fi mode : ${WIFI_MODE} (AP: '${WIFI_SSID}' ${AP_DESC}, STA: '${STA_SSID}')"
     echo "USB mode   : ${USB_MODE}"
     echo "LTE mode   : ${LTE_MODE} (APN: '${MODEM_APN:-auto}')"
     echo "--- Interfaces ---"
@@ -553,6 +809,13 @@ show_status() {
         [ -d "/sys/class/net/$i" ] || continue
         ip -br addr show dev "$i" 2>/dev/null || true
     done
+    if [ -d "/sys/class/net/$VIF" ]; then
+        echo "--- Access point ($VIF, hostapd) ---"
+        echo "  $(iw dev "$VIF" info 2>/dev/null | awk '/ssid/ {s=$2} /type/ {t=$2} /channel/ {c=$2} END {printf "type=%s ssid=%s ch=%s", t, (s ? s : "-"), (c ? c : "-")}')"
+        echo "  hostapd : $(pid_alive "$HOSTAPD_PID" && echo "running (pid $(cat "$HOSTAPD_PID"))" || echo "not running")"
+        echo "  dnsmasq : $(pid_alive "$DNSMASQ_PID" && echo "running (pid $(cat "$DNSMASQ_PID"))" || echo "not running")"
+        echo "  clients : $(iw dev "$VIF" station dump 2>/dev/null | grep -c '^Station')"
+    fi
     echo "--- NetworkManager connections ---"
     nmcli -t -f NAME,TYPE,DEVICE connection show --active 2>/dev/null | sed 's/^/  /'
     echo "--- Modem (ModemManager) ---"

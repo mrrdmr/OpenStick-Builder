@@ -171,7 +171,7 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
     ```
     and edit `/etc/systemd/system/usb-gadget.service` to keep the change after a reboot
 
-- Network configuration: [NetworkManager](https://networkmanager.dev) owns every interface. The connection profiles are written by [`net-ctl.sh`](scripts/setup.sh) from `/etc/net-ctl.conf`; every `method=shared` network (USB, hotspot) runs its own DHCP server and NAT, so there is no bridge, no dnsmasq unit and no hand-written interface config
+- Network configuration: [NetworkManager](https://networkmanager.dev) owns every interface. The connection profiles are written by [`net-ctl.sh`](scripts/setup.sh) from `/etc/net-ctl.conf`; every `method=shared` network (USB, hotspot) runs its own DHCP server and NAT, so there is no bridge, no dnsmasq unit and no hand-written interface config. The one interface NetworkManager does not own is the second one in `wifi ap+sta`: there the AP belongs to hostapd, and its DHCP server and NAT rules are started and stopped by `net-ctl.sh` (see below).
 
   | USB `usb0` | |
   | ----- | ---- |
@@ -183,7 +183,8 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   | ip addr | 192.168.4.1/24 |
   | ssid | OpenStick |
   | password | 12345678 |
-  | channel | 6 |
+  | channel | 6 in `ap`; in `ap+sta` the AP follows the station's channel |
+  | DHCP server | NetworkManager's own dnsmasq in `ap`, a dnsmasq of `net-ctl.sh` in `ap+sta` (same pool, `.10-.254`) |
 
   `wifi ap+sta` runs the hotspot and the uplink on the single wcn36xx radio: the
   AP on `uap0` gets its own MAC address and follows the channel the station
@@ -192,6 +193,32 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   hotspot clients do not share a broadcast domain. Both interfaces share the
   same key table, so a client that keeps failing to join is worth a retry after
   `net-ctl.sh wifi ap+sta`.
+
+  The two halves are run by different daemons, because NetworkManager cannot
+  own the AP side of this driver:
+
+  - the driver advertises `AP<=1 + managed<=1, total<=2, #channels<=1`, and
+    mac80211 checks a combination over the interfaces that are *open*. With the
+    station up, a second interface opened as a station is refused with `EBUSY`;
+  - `iw` cannot create an AP interface to avoid that: `type ap` is rejected and
+    `type __ap` is created as *managed*, i.e. exactly a second station;
+  - `wpa_supplicant` (what NetworkManager uses) brings an interface up as a
+    station first and switches to AP mode afterwards, so an AP profile on that
+    second interface always dies with `Could not set interface uap0 flags (UP):
+    Device or resource busy`.
+
+  `hostapd` does the opposite order - it sets the type to AP while the interface
+  is still down and only then brings it up - which fits the combination. So in
+  `ap+sta` NetworkManager drives `wlan0`, and `net-ctl.sh` creates `uap0`, gives
+  it its own MAC, writes `/run/net-ctl/hostapd.conf` (SSID, password and the
+  station's channel), starts hostapd, adds `192.168.4.1/24`, starts its own
+  dnsmasq on that address and installs the NAT rules. `uap0` is kept outside
+  NetworkManager through `/etc/NetworkManager/conf.d/99-net-ctl-ap.conf`.
+
+  Logs of the AP side: `/run/net-ctl/hostapd.log` and `/run/net-ctl/dnsmasq.log`
+  (`journalctl -u net-ctl` only shows the one-shot boot step). Stop the AP with
+  `net-ctl.sh wifi ap|sta|off`, never with `pkill hostapd`: hostapd is stopped
+  with SIGTERM first and only then the driver is reloaded.
 
   `ap` and `ap+sta` reload the wcn36xx driver before the interface is brought
   up (`reload_wcn36xx` in `net-ctl.sh`). A BSS created on a firmware that came
@@ -285,12 +312,21 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
 
   `net-ctl.sh wifi ap|ap+sta` reloads the driver before the AP is created, so
   a fresh boot comes up with a working hotspot. `wifi sta` and `wifi off` reload
-  it first whenever an AP is running. The reason: on this build the wcn36xx
-  firmware can end up in a state where a BSS neither beacons nor can be deleted
-  (`hal_delete_bss ... err=16`, `hal_delete_sta_self response failed err=7`),
-  and `iw dev uap0 del` on such a firmware hangs inside the driver — which is
-  what an earlier `wifi off` did. If the hotspot ever stops beaconing after a
-  manual `nmcli connection down hotspot`, run `net-ctl.sh wifi ap+sta` again.
+  it first whenever an AP is running. There are two reasons for the reload:
+
+  - the wcn36xx firmware can end up in a state where a BSS neither beacons nor
+    can be deleted (`hal_delete_bss ... err=16`, `hal_delete_sta_self response
+    failed err=7`), and after that every new vif fails with `Too many open files
+    in system (-23)` (a driver error, not a file limit);
+  - `uap0` cannot be removed at all through rtnetlink: wcn36xx implements no
+    `del_virtual_intf`, so `ip link del uap0` returns `Operation not supported`
+    and the vif only goes away with the reload.
+
+  If the hotspot stops beaconing after the AP was killed by hand
+  (`pkill hostapd`, `kill -9`), run `net-ctl.sh wifi ap+sta` again: a BSS left
+  behind by a killed hostapd may need the reload (or, if the firmware is really
+  wedged, `echo stop > /sys/class/remoteproc/remoteproc0/state` and `echo start`
+  into the same file, which resets the Wi-Fi firmware without a reboot).
 
   `wifi off` deactivates the hotspot and station connections — reloading the
   wcn36xx driver first when an AP was running, because a firmware whose BSS
