@@ -162,7 +162,7 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
 
 ## Post-Install
 - USB gadget: the default scheme is [`ncm-acm.scheme`](configs/templates/ncm-acm.scheme) (loaded by `usb-gadget.service`)
-  - `usb0`: NCM network interface, shared `192.168.5.1/24` by NetworkManager (built-in DHCP and NAT for the host)
+  - `usb0`: NCM network interface, a port of the LAN bridge `br0`, so the host gets its address from the same DHCP server as the Wi-Fi clients and reaches the stick at `192.168.5.1`
   - `ttyGS0`: CDC ACM serial console (115200 baud) with root auto-login
   - the other schemes from `configs/templates` are installed to `/etc/gt/templates`; to switch on the device
     ```shell
@@ -171,28 +171,31 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
     ```
     and edit `/etc/systemd/system/usb-gadget.service` to keep the change after a reboot
 
-- Network configuration: [NetworkManager](https://networkmanager.dev) owns every interface. The connection profiles are written by [`net-ctl.sh`](scripts/setup.sh) from `/etc/net-ctl.conf`; every `method=shared` network (USB, hotspot) runs its own DHCP server and NAT, so there is no bridge, no dnsmasq unit and no hand-written interface config. The one interface NetworkManager does not own is the second one in `wifi ap+sta`: there the AP belongs to hostapd, and its DHCP server and NAT rules are started and stopped by `net-ctl.sh` (see below).
+- Network configuration: [NetworkManager](https://networkmanager.dev) owns every interface. The connection profiles are written by [`net-ctl.sh`](scripts/setup.sh) from `/etc/net-ctl.conf`.
 
-  | USB `usb0` | |
+  The LAN is **one bridge, `br0`, `192.168.5.1/24`**, shared by NetworkManager (built-in DHCP server and NAT), and `usb0` plus the access-point interface are its ports. USB and Wi-Fi clients are therefore in the same broadcast domain: one DHCP pool, one gateway, `192.168.5.1`, and they can reach each other. Because the bridge belongs to NetworkManager, the USB side of the LAN comes up during boot even if `net-ctl.service` failed.
+
+  | LAN `br0` | |
   | ----- | ---- |
   | ip addr | 192.168.5.1/24 |
-  | client addresses | handed out by the built-in DHCP server |
+  | ports | `usb0` (`usb lan` mode) and `wlan0` (plain `ap`) or `uap0` (`ap+sta`) |
+  | client addresses | `192.168.5.10 - 192.168.5.254`, handed out by NetworkManager's built-in DHCP server |
 
   | Wi-Fi hotspot (`wlan0` in `ap` mode, `uap0` in `ap+sta` mode) | |
   | ----- | ---- |
-  | ip addr | 192.168.4.1/24 |
+  | ip addr | none of its own - the AP is a port of `br0`, so clients see `192.168.5.1` |
   | ssid | OpenStick |
   | password | 12345678 |
   | channel | 6 in `ap`; in `ap+sta` the AP follows the station's channel |
-  | DHCP server | NetworkManager's own dnsmasq in `ap`, a dnsmasq of `net-ctl.sh` in `ap+sta` (same pool, `.10-.254`) |
+  | DHCP / NAT | NetworkManager's built-in server and masquerade on `br0` |
 
   `wifi ap+sta` runs the hotspot and the uplink on the single wcn36xx radio: the
   AP on `uap0` gets its own MAC address and follows the channel the station
-  associated on, so `channel` above only applies to plain `ap`. The hotspot is a
-  shared network of its own (192.168.4.0/24), NATed to the uplink, so USB and
-  hotspot clients do not share a broadcast domain. Both interfaces share the
-  same key table, so a client that keeps failing to join is worth a retry after
-  `net-ctl.sh wifi ap+sta`.
+  associated on, so `channel` above only applies to plain `ap`. The AP is a port
+  of `br0`, exactly like the AP on `wlan0` in plain `ap` mode, so a Wi-Fi client
+  ends up in the same `192.168.5.0/24` network as the USB host. Both interfaces
+  share the same key table, so a client that keeps failing to join is worth a
+  retry after `net-ctl.sh wifi ap+sta`.
 
   The two halves are run by different daemons, because NetworkManager cannot
   own the AP side of this driver:
@@ -208,22 +211,33 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
     Device or resource busy`.
 
   `hostapd` does the opposite order - it sets the type to AP while the interface
-  is still down and only then brings it up - which fits the combination. So in
-  `ap+sta` NetworkManager drives `wlan0`, and `net-ctl.sh` creates `uap0`, gives
-  it its own MAC, writes `/run/net-ctl/hostapd.conf` (SSID, password and the
-  station's channel), starts hostapd, adds `192.168.4.1/24`, starts its own
-  dnsmasq on that address and installs the NAT rules. `uap0` is kept outside
-  NetworkManager through `/etc/NetworkManager/conf.d/99-net-ctl-ap.conf`.
+  is still down and only then brings it up - which fits the combination. That is
+  why the access point is hostapd's in *both* AP modes, and it is also what puts
+  the AP interface into `br0` (`bridge=br0` in `/run/net-ctl/hostapd.conf`), so
+  the LAN needs no second DHCP server and no NAT rules of its own. NetworkManager
+  keeps doing what it does well: `br0` (DHCP and NAT for the whole LAN) and, in
+  `ap+sta`, the station on `wlan0`.
 
-  Logs of the AP side: `/run/net-ctl/hostapd.log` and `/run/net-ctl/dnsmasq.log`
-  (`journalctl -u net-ctl` only shows the one-shot boot step). Stop the AP with
-  `net-ctl.sh wifi ap|sta|off`, never with `pkill hostapd`: hostapd is stopped
-  with SIGTERM first and only then the driver is reloaded.
+  What `net-ctl.sh` does for the AP: in `ap` mode it hands `wlan0` to hostapd
+  (unmanaging it in NetworkManager first), in `ap+sta` it creates `uap0` with its
+  own MAC and the station's channel; `uap0` is kept outside NetworkManager
+  through `/etc/NetworkManager/conf.d/99-net-ctl-ap.conf`.
+
+  Logs of the AP side: `/run/net-ctl/hostapd.log` (`journalctl -u net-ctl` only
+  shows the one-shot boot step). Stop the AP with `net-ctl.sh wifi ap|sta|off`,
+  never with `pkill hostapd`: hostapd is stopped with SIGTERM first and only then
+  the driver is reloaded.
+
+  One caveat when driving the stick by hand: do not start `net-ctl.sh` from a
+  `systemd-run` transient unit. `hostapd -B` stays in that unit's cgroup, so when
+  the unit finishes systemd kills the AP right after it came up (the log then
+  shows `AP-ENABLED` followed by `CTRL-EVENT-TERMINATING`). A plain ssh session
+  or `net-ctl.service` is fine - both keep the cgroup alive.
 
   `ap` and `ap+sta` reload the wcn36xx driver before the interface is brought
   up (`reload_wcn36xx` in `net-ctl.sh`). A BSS created on a firmware that came
-  up with the boot never starts beaconing: the NM hotspot still reports the AP
-  as active, but no client sees the SSID, and tearing it down later fails with
+  up with the boot never starts beaconing: hostapd still reports the AP as
+  enabled, but no client sees the SSID, and tearing it down later fails with
   `hal_delete_bss failed`. The reload costs a few seconds and is what makes the
   hotspot work reliably on the first boot.
 
@@ -250,14 +264,14 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
 
   | command | effect |
   | --- | --- |
-  | `net-ctl.sh wifi ap` | hotspot only: the `hotspot` connection on `wlan0` with the configured channel |
+  | `net-ctl.sh wifi ap` | hotspot only: hostapd on `wlan0` with the configured channel, added to `br0` |
   | `net-ctl.sh wifi sta` | uplink only: `wlan0` associates with `STA_SSID` and gets an address by DHCP |
-  | `net-ctl.sh wifi ap+sta` | both on the single radio: the hotspot is created on `uap0`, follows the station's channel and is NATed to the uplink |
+  | `net-ctl.sh wifi ap+sta` | both on the single radio: hostapd runs the AP on `uap0` (own MAC, the station's channel) and `uap0` is a port of `br0`, so Wi-Fi and USB clients share one LAN |
   | `net-ctl.sh wifi off` | stops hotspot and uplink and blocks the radio (details below) |
   | `net-ctl.sh set-ap <ssid> <password> [channel]` | new hotspot settings, applied at once unless Wi-Fi is off |
   | `net-ctl.sh set-sta <ssid> <password>` | new uplink credentials, applied at once in `sta` and `ap+sta` mode |
-  | `net-ctl.sh usb lan` | the `usb` connection shares `192.168.5.1/24`: the host gets an address from the stick and reaches it at `192.168.5.1` |
-  | `net-ctl.sh usb wan` | the `usb-wan` connection makes `usb0` an uplink: the stick gets an address from the host by DHCP and NATs its clients to it |
+  | `net-ctl.sh usb lan` | `usb0` becomes a port of `br0` (`192.168.5.1/24`): the host gets an address from the stick and reaches it at `192.168.5.1` |
+  | `net-ctl.sh usb wan` | `usb0` leaves the bridge and becomes an uplink: the stick gets an address from the host by DHCP and NATs its LAN clients to it |
   | `net-ctl.sh lte on\|off` | activates or deactivates the `lte` connection; `off` also ends the data call and clears `wwan0` |
   | `net-ctl.sh set-apn [apn]` | stores the APN and reconnects when LTE is on |
   | `net-ctl.sh status` | shows the modes, the interfaces and the modem state (operator, network, signal, IMEI, SIM, data call) |
