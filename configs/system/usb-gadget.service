@@ -5,7 +5,8 @@ After=sys-kernel-config.mount
 
 [Service]
 ExecStartPre=/usr/sbin/modprobe libcomposite
-ExecStartPre=/usr/sbin/modprobe usb_f_ncm usb_f_acm
+ExecStartPre=/usr/sbin/modprobe usb_f_ncm
+ExecStartPre=/usr/sbin/modprobe usb_f_acm
 ExecStart=/usr/bin/gt load ncm-acm.scheme ncm-acm
 RemainAfterExit=yes
 ExecStop=/usr/bin/gt rm -rf ncm-acm
