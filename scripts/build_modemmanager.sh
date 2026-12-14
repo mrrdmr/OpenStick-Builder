@@ -73,12 +73,12 @@ chroot_run() {
 # Packages the build needs inside the chroot. They are purged again below so the
 # image does not carry compilers, headers or pkg-config files.
 #
-# systemd.pc and udev.pc are what meson looks up for the unit directory, and
-# Debian 13 moved them out of libsystemd-dev into a separate systemd-dev package
-# (older distributions keep them in libsystemd-dev, which is in MM_DEV anyway).
-# Without the .pc file meson stops with
-#   systemd required but not found, please provide a valid systemd user unit dir
-MM_BUILD_DEPS="build-essential meson ninja-build pkg-config gettext"
+# xsltproc generates include/ModemManager-names.h from build-aux/header-generator.xsl
+# and introspection/all.xml. The stylesheet is self-contained and the D-Bus XML only
+# uses local XInclude (no DOCTYPE/SYSTEM), so the --nonet flag in the meson rule is
+# satisfied offline. Without the binary meson stops with
+#   src/include/meson.build:24:12: ERROR: Program 'xsltproc' not found
+MM_BUILD_DEPS="build-essential meson ninja-build pkg-config gettext xsltproc"
 MM_DEV="libglib2.0-dev libqmi-glib-dev libmbim-glib-dev libqrtr-glib-dev \
     libgudev-1.0-dev libpolkit-gobject-1-dev libdbus-1-dev libsystemd-dev libc6-dev"
 
@@ -121,9 +121,6 @@ patch -d "${MM_SRC}/src" -p1 < "${HERE}/patches/modemmanager-${MM_VERSION}-skip-
 chroot_run "set -e
     apt-get update -qqy
     pkgs='${MM_BUILD_DEPS} ${MM_DEV}'
-    if apt-cache policy systemd-dev 2>/dev/null | grep -q 'Candidate: [0-9a-zA-Z]'; then
-        pkgs=\"\$pkgs systemd-dev\"
-    fi
     apt-get install -qqy --no-install-recommends \$pkgs
     printf '%s\n' \$pkgs > ${SRC_IN_CHROOT}/deps.txt"
 
@@ -132,7 +129,14 @@ chroot_run "set -e
 chroot_run "
     set -e
     cd ${SRC_IN_CHROOT}
+    # systemdsystemunitdir=no: this build only contributes the daemon binary (it is
+    # copied below; meson install is never run) and the unit files in the image come
+    # from the distribution's modemmanager package. Otherwise meson insists on
+    # systemd.pc for the unit directory, and Debian 13 moved that file out of
+    # libsystemd-dev into a separate systemd-dev package:
+    #   systemd required but not found, please provide a valid systemd user unit dir
     meson setup build src \
+        -Dsystemdsystemunitdir=no \
         -Dintrospection=false -Dman=false -Dgtk_doc=false -Dbash_completion=false \
         -Dtests=false -Dexamples=false -Dbuiltin_plugins=true \
         -Dudevdir=/lib/udev -Dsystemd_suspend_resume=false -Dsystemd_journal=false
@@ -159,8 +163,7 @@ esac
 echo "ModemManager ${MM_VERSION}: $(wc -c < "${DIST}/usr/sbin/ModemManager") bytes -> dist/usr/sbin/ModemManager"
 
 # Drop the build dependencies and the source again: the runtime libraries stay,
-# and the distro's modemmanager package depends on them. The list comes from
-# deps.txt, so a conditional package (systemd-dev) is removed as well.
+# and the distro's modemmanager package depends on them.
 chroot_run "apt-get purge -qqy \$(cat ${SRC_IN_CHROOT}/deps.txt) && apt-get autoremove --purge -qqy && apt-get clean && rm -rf /var/lib/apt/lists/*"
 rm -rf "${MM_SRC}"
 
