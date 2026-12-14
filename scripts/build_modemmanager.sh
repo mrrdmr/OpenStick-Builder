@@ -7,8 +7,9 @@
 # action). See the LTE section of the README.
 #
 # The build is cross-compiled on the host against the libraries of the arm64
-# chroot created by scripts/debootstrap.sh, the same way scripts/build_gt.sh
-# builds gt. The result replaces /usr/sbin/ModemManager of the distro package
+# chroot created by scripts/debootstrap.sh (--sysroot, so the binary links the
+# glibc of the image and not the newer one of the build runner), the same way
+# scripts/build_gt.sh builds gt. The result replaces /usr/sbin/ModemManager of the distro package
 # when scripts/build_images.sh copies dist/ into the image; the udev rules, D-Bus
 # policies and the systemd unit keep coming from that package.
 #
@@ -39,7 +40,7 @@ fi
 # Development packages of the target libraries. They are removed again below so
 # that the image does not carry headers or pkg-config files.
 MM_DEV="libglib2.0-dev libqmi-glib-dev libmbim-glib-dev libqrtr-glib-dev \
-    libgudev-1.0-dev libpolkit-gobject-1-dev libdbus-1-dev libsystemd-dev"
+    libgudev-1.0-dev libpolkit-gobject-1-dev libdbus-1-dev libsystemd-dev libc6-dev"
 
 # Build tools on the host. udev.pc and systemd.pc are arch-independent and live
 # on the host; Debian ships them in systemd-dev, older distributions (Ubuntu
@@ -83,7 +84,7 @@ chroot "${CHROOT}" ${QEMU} /bin/sh -c \
 
 cat > "${BUILD}/cross.txt" << EOF
 [binaries]
-c = 'aarch64-linux-gnu-gcc'
+c = ['aarch64-linux-gnu-gcc', '--sysroot=${CHROOT}']
 strip = 'aarch64-linux-gnu-strip'
 # without an explicit pkg-config meson reports "Pkg-config for machine host
 # machine not found" and fails the very first dependency lookup
