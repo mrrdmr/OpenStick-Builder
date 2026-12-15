@@ -76,6 +76,7 @@ The generated firmware files will be stored under the `files` directory
 2. Run the [Build workflow](../../actions/workflows/build.yml)
    - click and run ***Run workflow***
    - once the workflow is done, click on the workflow summary and then download the resulting artifact
+   - optional: fill **release_tag** (e.g. `0.03`) to publish the artifacts to a GitHub release (uses the workflow's `GITHUB_TOKEN`, no extra secrets). An existing release is updated in place; `release_title`, `prerelease` and `draft` are optional. The release gets `openstick-full-emmc.zip` (the image plus its `.sha256`, ready for openstick-installer), the raw checksum and the fastboot images from `files/`. The raw 3.5 GiB image is not attached because GitHub caps one release asset at 2 GiB - it stays in the `openstick-full-emmc` workflow artifact.
 
 ## Customizations
 Edit [`scripts/setup.sh`](scripts/setup.sh) to add/remove packages. Note that this script is running inside the `chroot` environment.
