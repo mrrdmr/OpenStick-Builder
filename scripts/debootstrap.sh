@@ -145,12 +145,6 @@ rm -rf "${KERNEL_TMP}" "/tmp/${KERNEL_DEB}"
 # later 'dpkg -i' of a newer kernel package can roll back the same way it does on a device
 cp -a "${CHROOT}/boot/vmlinuz-${KERNEL_VER}" "${CHROOT}/boot/vmlinuz"
 
-# Extra dtbs that are not shipped by the kernel package
-if [ -d dtbs ] && [ -n "$(ls -A dtbs 2>/dev/null)" ]; then
-    mkdir -p "${CHROOT}/boot/dtbs/${KERNEL_VER}/qcom"
-    cp -a dtbs/* "${CHROOT}/boot/dtbs/${KERNEL_VER}/qcom/"
-fi
-
 mkdir -p "${CHROOT}/boot/extlinux"
 sed "s|@KERNEL_VER@|${KERNEL_VER}|g" configs/extlinux.conf > "${CHROOT}/boot/extlinux/extlinux.conf"
 
