@@ -2,26 +2,6 @@ name: Build
 
 on:
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: 'Release tag to publish the artifacts to (e.g. 0.03). Leave empty to build without publishing.'
-        required: false
-        default: ''
-      release_title:
-        description: 'Release title (defaults to the tag)'
-        required: false
-        default: ''
-      prerelease:
-        description: 'Mark the release as a pre-release'
-        type: boolean
-        default: false
-      draft:
-        description: 'Create the release as a draft'
-        type: boolean
-        default: false
-
-permissions:
-  contents: write
 
 jobs:
   build:
@@ -69,38 +49,3 @@ jobs:
           path: |
             out/openstick-full_emmc.bin
             out/openstick-full_emmc.bin.sha256
-
-      - name: Publish artifacts to the GitHub release
-        if: ${{ inputs.release_tag != '' }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          RELEASE_TITLE: ${{ inputs.release_title }}
-          PRERELEASE: ${{ inputs.prerelease }}
-          DRAFT: ${{ inputs.draft }}
-        run: |
-          set -eu
-          # GitHub caps one release asset at 2 GiB while the raw eMMC image is
-          # 3.5 GiB, so the release ships the zip (the zero-filled part of the
-          # image compresses well) - the same layout openstick-installer expects
-          # in its dist/ folder: openstick-full-emmc.zip with the image and its
-          # .sha256.  The fastboot images from files/ are small enough to attach
-          # as they are.
-          rm -f out/openstick-full-emmc.zip
-          zip -j out/openstick-full-emmc.zip out/openstick-full_emmc.bin out/openstick-full_emmc.bin.sha256
-          ls -la out/openstick-full-emmc.zip
-          assets="out/openstick-full-emmc.zip out/openstick-full_emmc.bin.sha256 files/boot.bin files/rootfs.bin files/gpt_both0.bin files/aboot.mbn files/hyp.mbn files/rpm.mbn files/sbl1.mbn files/tz.mbn"
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            echo "Release $RELEASE_TAG exists, uploading assets with --clobber"
-            gh release upload "$RELEASE_TAG" $assets --clobber
-          else
-            flags=""
-            [ "$PRERELEASE" = "true" ] && flags="$flags --prerelease"
-            [ "$DRAFT" = "true" ] && flags="$flags --draft"
-            echo "Creating release $RELEASE_TAG at $GITHUB_SHA"
-            gh release create "$RELEASE_TAG" $assets \
-              --target "$GITHUB_SHA" \
-              --title "${RELEASE_TITLE:-$RELEASE_TAG}" \
-              --notes "OpenStick image built from commit ${GITHUB_SHA}." \
-              $flags
-          fi
