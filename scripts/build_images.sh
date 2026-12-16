@@ -33,9 +33,8 @@ mkfs.ext4 rootfs.raw
 mount rootfs.raw mnt
 tar xpf rootfs.tgz -C mnt --exclude='./boot/*' --exclude='./root/*' --exclude='./dev/*'
 
-# install gt; the patched ModemManager is installed into the rootfs by
-# scripts/build_modemmanager.sh as the modemmanager-openstick package, so
-# dist/usr/sbin/ModemManager must not be copied over it any more
+# install gt (the ModemManager and AmneziaWG tools are already in the rootfs as
+# packages, installed into the chroot by their build scripts)
 cp -a dist/* mnt
 
 umount mnt

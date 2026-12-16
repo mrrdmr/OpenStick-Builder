@@ -402,9 +402,9 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   the daemon and no plugin directory is shipped. udev rules, D-Bus policy,
   `mmcli` and the unit stay owned by the distro package, which remains
   installed as a dependency) and installed into the rootfs by the same
-  script, so dpkg owns the file. The `.deb` is also published as the `modemmanager-deb` artifact
-  and inside `files/`, for installing on a running device:
-  `sudo dpkg -i modemmanager-openstick_*_arm64.deb`.
+  script, so dpkg owns the file. The `.deb` is also published as the
+  `modemmanager-deb` artifact (built in `debs/`), for installing on a running
+  device: `sudo dpkg -i modemmanager-openstick_*_arm64.deb`.
   `scripts/setup.sh` additionally holds and pins the `modemmanager` package
   (`apt-mark hold`, `Pin-Priority: -1` in `/etc/apt/preferences.d/modemmanager`)
   so that a later `apt upgrade` cannot replace it with the stock daemon.
@@ -416,8 +416,9 @@ builds `awg` and `awg-quick` from the newest
 [amnezia-vpn/amneziawg-tools](https://github.com/amnezia-vpn/amneziawg-tools)
 release (the release zips there are x86-only, so the tag source tarball is
 used) inside the rootfs chroot, packages them as
-`files/amneziawg-tools_<version>_arm64.deb` and installs that package into
-the image (`Depends: bash, iproute2`, configs in `/etc/amnezia/amneziawg/`).
+`amneziawg-tools_<version>_arm64.deb`, installs that package into the image
+(`Depends: bash, iproute2`, configs in `/etc/amnezia/amneziawg/`) and
+publishes the `.deb` as the `amneziawg-deb` artifact (built in `debs/`).
 The matching kernel module `amneziawg.ko` comes from the
 [linux-MSM8916](https://github.com/mrrdmr/linux-MSM8916) kernel deb
 (`kernel-deb` workflow, `awg_version` input), not from this repository.

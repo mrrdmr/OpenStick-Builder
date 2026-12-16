@@ -1,7 +1,9 @@
 #!/bin/bash
 # Build the AmneziaWG userspace tools (awg, awg-quick) for the arm64 rootfs,
-# package them as a .deb, install them into the rootfs and stage the .deb in
-# files/ for the workflow artifacts.
+# package them as a .deb, install it into the rootfs and leave the .deb in
+# debs/ for the workflow artifact. The image takes the tools from the rootfs
+# (build_images.sh builds rootfs.tgz from the chroot), so nothing is staged
+# into dist/ here.
 #
 # Source: https://github.com/amnezia-vpn/amneziawg-tools — the GitHub
 # Releases there only carry alpine/ubuntu/windows x86 zips, so the release
@@ -21,8 +23,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CHROOT=${CHROOT:-$(pwd)/rootfs}
 BUILD=$(pwd)/build-awg-tools
-DIST=$(pwd)/dist
-FILES=$(pwd)/files
+DEBS=$(pwd)/debs
 
 if [ ! -x "${CHROOT}/usr/bin/dpkg" ]; then
     echo "build_awg_tools: no chroot at ${CHROOT} (run scripts/debootstrap.sh first)" >&2
@@ -69,7 +70,7 @@ mkdir -p "${CHROOT}/run/lock"
 SRC_IN_CHROOT=/tmp/awgt-build
 AWGT_SRC="${CHROOT}${SRC_IN_CHROOT}"
 rm -rf "${BUILD}" "${AWGT_SRC}" "${AWGT_SRC}-pkg"
-mkdir -p "${BUILD}" "${AWGT_SRC}" "${FILES}"
+mkdir -p "${BUILD}" "${AWGT_SRC}" "${DEBS}"
 
 # ---- fetch the source on the host (wget is already a build dependency) ------
 if [ -z "${AWGT_VERSION:-}" ] || [ "${AWGT_VERSION}" = "latest" ]; then
@@ -132,8 +133,8 @@ EOF
 chmod 0644 "${AWGT_DEBDIR}/DEBIAN/control"
 AWGT_DEB_NAME="amneziawg-tools_${AWGT_VER}_arm64.deb"
 chroot_run "dpkg-deb --root-owner-group -Zzstd --build ${SRC_IN_CHROOT}-deb ${SRC_IN_CHROOT}/${AWGT_DEB_NAME}"
-install -m 0644 "${AWGT_SRC}/${AWGT_DEB_NAME}" "${FILES}/${AWGT_DEB_NAME}"
-echo "amneziawg-tools ${AWGT_VER}: packaged -> files/${AWGT_DEB_NAME}"
+install -m 0644 "${AWGT_SRC}/${AWGT_DEB_NAME}" "${DEBS}/${AWGT_DEB_NAME}"
+echo "amneziawg-tools ${AWGT_VER}: packaged -> debs/${AWGT_DEB_NAME}"
 
 # ---- install into the rootfs -------------------------------------------------
 chroot_run "dpkg -i ${SRC_IN_CHROOT}/${AWGT_DEB_NAME}"
@@ -144,13 +145,6 @@ case "${version_out}" in
     *"${AWGT_VER}"*|*"wg"*) : ;;
     *) echo "build_awg_tools: awg does not run in the chroot: ${version_out}" >&2; exit 1 ;;
 esac
-
-# ---- stage into dist/ for build_images.sh ----------------------------------
-mkdir -p "${DIST}/usr/bin" "${DIST}/etc/amnezia/amneziawg"
-install -m 0755 "${AWGT_SRC}-pkg/usr/bin/awg" "${DIST}/usr/bin/awg"
-if [ -f "${AWGT_SRC}-pkg/usr/bin/awg-quick" ]; then
-    install -m 0755 "${AWGT_SRC}-pkg/usr/bin/awg-quick" "${DIST}/usr/bin/awg-quick"
-fi
 
 # ---- clean up ----------------------------------------------------------------
 chroot_run "apt-get purge -qqy build-essential && apt-get autoremove --purge -qqy && apt-get clean && rm -rf /var/lib/apt/lists/*"

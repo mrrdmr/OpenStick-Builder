@@ -46,7 +46,14 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: modemmanager-deb
-          path: files/modemmanager-openstick_*_arm64.deb
+          path: debs/modemmanager-openstick_*_arm64.deb
+          if-no-files-found: error
+
+      - name: Upload AmneziaWG tools deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: amneziawg-deb
+          path: debs/amneziawg-tools_*_arm64.deb
           if-no-files-found: error
 
       - name: Print full eMMC image checksum

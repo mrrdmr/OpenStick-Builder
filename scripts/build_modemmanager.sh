@@ -1,5 +1,7 @@
 #!/bin/sh -e
-# Build ModemManager for the arm64 rootfs and stage it in dist/.
+# Build ModemManager for the arm64 rootfs, package it as modemmanager-openstick
+# and install that package into the rootfs; the .deb is also left in debs/ for
+# the workflow artifact.
 #
 # The image uses ModemManager instead of qmicli for the LTE uplink: the UFI001C
 # modem only passes IP packets for a call whose WDS client was bound to the data
@@ -18,9 +20,10 @@
 # the rootfs from the "stable" suite - checked against it by
 # scripts/check-glibc.sh and executed there before it is staged.
 #
-# The result replaces /usr/sbin/ModemManager of the distro package when
-# scripts/build_images.sh copies dist/ into the image; the udev rules, D-Bus
-# policies and the systemd unit keep coming from that package.
+# The result is installed into the chroot as the modemmanager-openstick package,
+# so the image (whose rootfs.tgz is built from the chroot by build_images.sh)
+# carries it; the udev rules, D-Bus policies and the systemd unit keep coming
+# from the distro modemmanager package.
 #
 # CHROOT   arm64 rootfs directory (default: ./rootfs)
 # MM_VERSION  ModemManager release to build (default: the newest upstream
@@ -76,8 +79,7 @@ MM_URL=${MM_URL:-"${MM_POOL}${MM_TARBALL}"}
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 BUILD=$(pwd)/build-modemmanager
-DIST=$(pwd)/dist
-FILES=$(pwd)/files
+DEBS=$(pwd)/debs
 # The source lives inside the chroot so the chroot can see it; it is removed at
 # the end together with the build.
 SRC_IN_CHROOT=/tmp/mm-build
@@ -148,7 +150,7 @@ mkdir -p "${CHROOT}/run/lock"
 
 MM_SRC="${CHROOT}${SRC_IN_CHROOT}"
 rm -rf "${BUILD}" "${MM_SRC}"
-mkdir -p "${BUILD}" "${MM_SRC}/src" "${DIST}/usr/sbin"
+mkdir -p "${BUILD}" "${MM_SRC}/src"
 
 # Fetch and verify the source on the host: the chroot needs no network tools,
 # and wget on the runner is already a dependency of debootstrap.sh.
@@ -312,9 +314,9 @@ Description: ModemManager daemon patched for the UFI001C modem
 EOF
 chmod 0644 "${MM_DEBDIR}/DEBIAN/control"
 chroot_run "cd ${SRC_IN_CHROOT}/deb && dpkg-deb --root-owner-group -Zzstd --build . ../${MM_DEB_NAME}"
-mkdir -p "${FILES}"
-install -m 0644 "${MM_SRC}/${MM_DEB_NAME}" "${FILES}/${MM_DEB_NAME}"
-echo "ModemManager ${MM_VERSION}: packaged -> files/${MM_DEB_NAME}"
+mkdir -p "${DEBS}"
+install -m 0644 "${MM_SRC}/${MM_DEB_NAME}" "${DEBS}/${MM_DEB_NAME}"
+echo "ModemManager ${MM_VERSION}: packaged -> debs/${MM_DEB_NAME}"
 
 # Install into the rootfs now, so dpkg owns /usr/sbin/ModemManager. The distro
 # package stays installed underneath and keeps providing the data files.
@@ -327,5 +329,5 @@ chroot_run "ls -l /usr/sbin/ModemManager && dpkg -S /usr/sbin/ModemManager"
 chroot_run "apt-get purge -qqy \$(cat ${SRC_IN_CHROOT}/deps.txt) && apt-get autoremove --purge -qqy && apt-get clean && rm -rf /var/lib/apt/lists/*"
 rm -rf "${MM_SRC}"
 
-# keep the source download out of the tree; the .deb stays in files/
+# keep the source download out of the tree; the .deb stays in debs/
 rm -rf "${BUILD}"
