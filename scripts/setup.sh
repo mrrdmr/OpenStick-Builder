@@ -19,7 +19,7 @@ STA_PASS="HomePassword"       # Upstream router password
 DEFAULT_WIFI_MODE="ap"        # Default Wi-Fi mode on first boot: ap | sta | ap+sta | off
 
 # ==============================================================================
-# 1. Prevent doc/man bloat and configure locale/timezone (Debian 13 / Trixie)
+# 1. Prevent doc/man bloat and configure locale/timezone (Debian stable)
 # ==============================================================================
 mkdir -p /etc/dpkg/dpkg.cfg.d
 cat << 'EOF' > /etc/dpkg/dpkg.cfg.d/01_nodoc

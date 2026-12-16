@@ -56,7 +56,7 @@ This has been tested to work on **Ubuntu 22.04** and on the GitHub Actions `ubun
   pin one), checked against the sha256 in its Debian `.dsc`. It is built **inside** the arm64
   chroot through qemu, so the compiler and the libc are the ones of the image.
   A cross build links the host's libc instead: that is how an image once shipped a
-  `ModemManager` that required `GLIBC_2.42` while Debian 13 provides 2.41, and the
+  `ModemManager` that required `GLIBC_2.42` while Debian stable provided 2.41, and the
   binary could not start at all. Both `build_gt.sh` and `build_modemmanager.sh` now
   run [`scripts/check-glibc.sh`](scripts/check-glibc.sh), which fails the build when
   a staged binary needs a newer glibc than the chroot has, and the ModemManager

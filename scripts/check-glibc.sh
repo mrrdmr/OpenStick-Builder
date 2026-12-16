@@ -3,16 +3,20 @@
 #
 # Why this exists: scripts/build_modemmanager.sh used to cross-compile on the
 # build runner, and the linker quietly took the runner's libc instead of the
-# one in the arm64 chroot. The result linked against GLIBC_2.42 while the image
-# ships 2.41, so /usr/sbin/ModemManager died on start with
+# one in the arm64 chroot. The result linked against the runner's newer glibc
+# while the image shipped Debian stable's older one, so /usr/sbin/ModemManager
+# died on start with
 #   version `GLIBC_2.42' not found (required by /usr/sbin/ModemManager)
 # and the image had no working ModemManager at all. Nothing in the build caught
 # it, because a cross-compiled binary cannot be run on the runner.
 #
 # usage: scripts/check-glibc.sh <chroot> <binary> [binary...]
 #
-# The chroot is the arm64 rootfs the image is built from; its libc version is
-# the ceiling. Exits non-zero, listing what is too new, if any binary needs more.
+# The chroot is the arm64 rootfs the image is built from (Debian stable, see
+# scripts/debootstrap.sh); its libc version is the ceiling, whatever glibc the
+# stable release currently ships. Nothing is hardcoded, so the check keeps
+# matching stable when stable moves to a new Debian release. Exits non-zero,
+# listing what is too new, if any binary needs more.
 
 if [ $# -lt 2 ]; then
     echo "usage: $0 <chroot> <binary> [binary...]" >&2

@@ -9,13 +9,14 @@
 # The build runs *inside* the arm64 chroot created by scripts/debootstrap.sh,
 # through qemu-user, so the compiler, the headers and the libc are the ones of
 # the image itself. It used to be cross-compiled on the build runner with
-# --sysroot; the linker then took the runner's libc, the binary required
-# GLIBC_2.42 while Debian 13 provides 2.41, and ModemManager in the image could
+# --sysroot; the linker then took the runner's libc (GLIBC_2.42), while the
+# image ships Debian stable's glibc (2.41 on Debian 13), and ModemManager could
 # not start at all ("version `GLIBC_2.42' not found") - the image shipped with
 # no working ModemManager. A cross build also cannot be executed on the runner,
 # so nothing caught it. Both problems are gone with a native build: the binary is
-# checked against the chroot's glibc (scripts/check-glibc.sh) and executed there
-# before it is staged.
+# linked against the chroot's libc - Debian stable's, since debootstrap builds
+# the rootfs from the "stable" suite - checked against it by
+# scripts/check-glibc.sh and executed there before it is staged.
 #
 # The result replaces /usr/sbin/ModemManager of the distro package when
 # scripts/build_images.sh copies dist/ into the image; the udev rules, D-Bus
@@ -26,7 +27,7 @@
 #             release with an even minor number found in the Debian source
 #             pool, e.g. 1.24.2; odd minors such as 1.25.x are development
 #             snapshots/RCs and are skipped).  The 1.24.x branch is the one
-#             Debian 13 packages, so the binary matches the package's data
+#             Debian stable packages, so the binary matches the package's data
 #             files in the image.
 # MM_URL / MM_SHA256  override the tarball URL / pin its checksum.  Without
 #             MM_SHA256 the tarball is checked against the sha256 recorded in
@@ -207,8 +208,9 @@ chroot_run "
 install -m 0755 "${MM_SRC}/build/src/ModemManager" "${DIST}/usr/sbin/ModemManager"
 
 # Guard: the binary has to be runnable on the image, and it has to actually run.
-# A cross build could not be checked this way, which is how a GLIBC_2.42 binary
-# ended up in an image that ships glibc 2.41.
+# A cross build could not be checked this way, which is how a binary linked
+# against the runner's newer glibc ended up in an image that ships the older
+# glibc of Debian stable.
 sh "${HERE}/check-glibc.sh" "${CHROOT}" "${DIST}/usr/sbin/ModemManager"
 version_out=$(chroot_run "${SRC_IN_CHROOT}/build/src/ModemManager --version" 2>&1 | head -1)
 case "${version_out}" in
