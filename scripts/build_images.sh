@@ -1,6 +1,20 @@
 #!/bin/sh -e
 
-CHROOT=${CHROOT=$(pwd)/rootfs}
+CHROOT=${CHROOT:-$(pwd)/rootfs}
+
+# Build rootfs.tgz from the chroot here, right before it is turned into images:
+# the ModemManager and AmneziaWG build steps install modemmanager-openstick and
+# amneziawg-tools into ${CHROOT} after debootstrap.sh has finished, so a
+# tarball created by debootstrap.sh would be missing those packages.
+for f in usr/sbin/ModemManager usr/bin/awg usr/bin/awg-quick; do
+    if [ ! -e "${CHROOT}/${f}" ]; then
+        echo "build_images: ${f} is missing from ${CHROOT}; the ModemManager/AmneziaWG build steps did not install into the rootfs" >&2
+        exit 1
+    fi
+done
+
+rm -f rootfs.tgz
+tar -czpf rootfs.tgz -C "${CHROOT}" .
 
 #package rootfs
 rm -f rootfs.raw boot.raw

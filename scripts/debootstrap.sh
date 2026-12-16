@@ -165,6 +165,8 @@ printf "PARTUUID=80780b1d-0fe1-27d3-23e4-9244e62f8c46\t/boot\text2\tdefaults\t0 
 
 # Remove static QEMU binary before archiving rootfs
 rm -f "${CHROOT}/usr/bin/qemu-aarch64-static"
-
-# Backup rootfs
-tar cpzf rootfs.tgz -C "${CHROOT}" .
+#
+# rootfs.tgz is NOT built here: scripts/build_modemmanager.sh and
+# scripts/build_awg_tools.sh run after this script and install their packages
+# (modemmanager-openstick, amneziawg-tools) into the chroot. The tarball is
+# built by scripts/build_images.sh once everything is in the rootfs.
