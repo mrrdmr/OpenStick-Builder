@@ -49,8 +49,11 @@ This has been tested to work on **Ubuntu 22.04** and on the GitHub Actions `ubun
   ```
 - build ModemManager
 
-  upstream ModemManager 1.24.0 with the UFI001C patch (skip the preferred-networks
-  request, which the modem firmware never answers). It is built **inside** the arm64
+  upstream ModemManager with the UFI001C patch (skip the preferred-networks
+  request, which the modem firmware never answers). The release is the newest one
+  with an even minor version in the Debian source pool (e.g. 1.24.2; odd minors
+  such as 1.25.x are development snapshots and are skipped; set `MM_VERSION` to
+  pin one), checked against the sha256 in its Debian `.dsc`. It is built **inside** the arm64
   chroot through qemu, so the compiler and the libc are the ones of the image.
   A cross build links the host's libc instead: that is how an image once shipped a
   `ModemManager` that required `GLIBC_2.42` while Debian 13 provides 2.41, and the
@@ -385,7 +388,7 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   policy, mmcli) but its daemon is replaced during the build by a patched
   cross-compile: [`scripts/build_modemmanager.sh`](scripts/build_modemmanager.sh)
   applies
-  [`scripts/patches/modemmanager-1.24.0-skip-preferred-networks.patch`](scripts/patches/modemmanager-1.24.0-skip-preferred-networks.patch).
+  [`scripts/patches/modemmanager-skip-preferred-networks.patch`](scripts/patches/modemmanager-skip-preferred-networks.patch).
   The modem firmware never answers the NAS "Get Preferred Networks" request
   that ModemManager sends while loading the SIM, and while that request is
   outstanding it stops answering every other QMI request as well, so an

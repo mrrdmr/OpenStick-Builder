@@ -11,8 +11,9 @@
 # leaves the feature reported as unsupported, the same way the option and
 # iridium plugins do.
 #
-# Generated against ModemManager 1.24.0 (src/mm-sim-qmi.c); applied with
-# `patch -p1` by scripts/build_modemmanager.sh.
+# Generated against ModemManager 1.24.0 (src/mm-sim-qmi.c) and verified to
+# apply unchanged to 1.24.2; applied with `patch -p1` by
+# scripts/build_modemmanager.sh.
 #--- a/src/mm-sim-qmi.c
 +++ b/src/mm-sim-qmi.c
 @@ -1938,8 +1938,6 @@

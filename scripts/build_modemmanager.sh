@@ -22,16 +22,56 @@
 # policies and the systemd unit keep coming from that package.
 #
 # CHROOT   arm64 rootfs directory (default: ./rootfs)
-# MM_VERSION  ModemManager release to build (default: 1.24.0, the version that
-#             Debian 13 ships, so the binary matches the package's data files)
+# MM_VERSION  ModemManager release to build (default: the newest upstream
+#             release with an even minor number found in the Debian source
+#             pool, e.g. 1.24.2; odd minors such as 1.25.x are development
+#             snapshots/RCs and are skipped).  The 1.24.x branch is the one
+#             Debian 13 packages, so the binary matches the package's data
+#             files in the image.
+# MM_URL / MM_SHA256  override the tarball URL / pin its checksum.  Without
+#             MM_SHA256 the tarball is checked against the sha256 recorded in
+#             the matching Debian .dsc file.
 
 CHROOT=${CHROOT:-$(pwd)/rootfs}
-MM_VERSION=${MM_VERSION:-1.24.0}
-MM_SHA256=${MM_SHA256:-63ded4c0f3936bb0db5ae35ef1dfd57c5d5b4dd8a5cdaa7fb2182255218c9168}
-# The freedesktop.org archive no longer carries the 1.24.0 tarball, so it is
-# taken from the Debian source pool instead; the file is identical to the
-# upstream release and pinned by its sha256.
-MM_URL=${MM_URL:-"https://deb.debian.org/debian/pool/main/m/modemmanager/modemmanager_${MM_VERSION}.orig.tar.xz"}
+# Debian source pool for modemmanager (the freedesktop.org archive does not
+# keep every release tarball).
+MM_POOL=${MM_POOL:-https://ftp.debian.org/debian/pool/main/m/modemmanager/}
+
+mm_index=$(wget -qO- "${MM_POOL}" || true)
+if [ -z "${mm_index}" ]; then
+    echo "build_modemmanager: cannot list ${MM_POOL}" >&2
+    exit 1
+fi
+
+if [ -z "${MM_VERSION:-}" ]; then
+    # Upstream versions carried by orig tarballs in the pool (xgz or gz),
+    # newest first; keep the even minor numbers only.
+    MM_VERSION=$(printf '%s\n' "${mm_index}" \
+        | grep -oE 'modemmanager_[0-9]+\.[0-9]+\.[0-9]+\.orig\.tar\.(xz|gz)' \
+        | sed -E 's/^modemmanager_//; s/\.orig\.tar\.(xz|gz)$//' \
+        | sort -u -V \
+        | awk -F. '$2 % 2 == 0' \
+        | tail -n 1)
+    if [ -z "${MM_VERSION}" ]; then
+        echo "build_modemmanager: no stable (even minor) modemmanager tarball in ${MM_POOL}" >&2
+        exit 1
+    fi
+fi
+
+# Pick the orig tarball the pool actually has for that release (xz first).
+MM_TARBALL=""
+for ext in xz gz; do
+    case "${mm_index}" in
+        *"modemmanager_${MM_VERSION}.orig.tar.${ext}"*)
+            MM_TARBALL="modemmanager_${MM_VERSION}.orig.tar.${ext}"
+            break ;;
+    esac
+done
+if [ -z "${MM_TARBALL}" ]; then
+    echo "build_modemmanager: no orig tarball for ${MM_VERSION} in ${MM_POOL}" >&2
+    exit 1
+fi
+MM_URL=${MM_URL:-"${MM_POOL}${MM_TARBALL}"}
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 BUILD=$(pwd)/build-modemmanager
@@ -110,13 +150,33 @@ mkdir -p "${BUILD}" "${MM_SRC}/src" "${DIST}/usr/sbin"
 
 # Fetch and verify the source on the host: the chroot needs no network tools,
 # and wget on the runner is already a dependency of debootstrap.sh.
-wget -O "${BUILD}/ModemManager.tar.xz" "${MM_URL}"
-echo "${MM_SHA256}  ${BUILD}/ModemManager.tar.xz" | sha256sum -c -
-tar -xJf "${BUILD}/ModemManager.tar.xz" -C "${MM_SRC}/src" --strip-components=1
+wget -O "${BUILD}/ModemManager.tar" "${MM_URL}"
+if [ -n "${MM_SHA256:-}" ]; then
+    echo "${MM_SHA256}  ${BUILD}/ModemManager.tar" | sha256sum -c -
+else
+    # Verify against the checksum the Debian source package records for the
+    # orig tarball (the .dsc is the signed entry point of the source package).
+    mm_re=$(printf '%s' "${MM_VERSION}" | sed 's/\./\\./g')
+    mm_dsc_name=$(printf '%s\n' "${mm_index}" \
+        | grep -oE "modemmanager_${mm_re}-[A-Za-z0-9.+~]+\.dsc" | sort -u -V | tail -n 1)
+    if [ -z "${mm_dsc_name}" ]; then
+        echo "build_modemmanager: no .dsc for modemmanager ${MM_VERSION} in ${MM_POOL}" >&2
+        exit 1
+    fi
+    wget -q -O "${BUILD}/modemmanager.dsc" "${MM_POOL}${mm_dsc_name}"
+    mm_dsc_sha=$(awk -v f="${MM_TARBALL}" 'length($1) == 64 && $3 == f { print $1; exit }' "${BUILD}/modemmanager.dsc")
+    if [ -z "${mm_dsc_sha}" ]; then
+        echo "build_modemmanager: ${mm_dsc_name} has no sha256 for ${MM_TARBALL}" >&2
+        exit 1
+    fi
+    echo "${mm_dsc_sha}  ${BUILD}/ModemManager.tar" | sha256sum -c -
+fi
+tar -xf "${BUILD}/ModemManager.tar" -C "${MM_SRC}/src" --strip-components=1
 
 # The UFI001C firmware stops answering QMI while a preferred-networks request is
 # outstanding (see the patch for details)
-patch -d "${MM_SRC}/src" -p1 < "${HERE}/patches/modemmanager-${MM_VERSION}-skip-preferred-networks.patch"
+# The patch is written against 1.24.x (verified to apply to 1.24.0 and 1.24.2).
+patch -d "${MM_SRC}/src" -p1 --forward < "${HERE}/patches/modemmanager-skip-preferred-networks.patch"
 
 chroot_run "set -e
     apt-get update -qqy
