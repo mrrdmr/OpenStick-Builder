@@ -19,9 +19,11 @@ mkfs.ext4 rootfs.raw
 mount rootfs.raw mnt
 tar xpf rootfs.tgz -C mnt --exclude='./boot/*' --exclude='./root/*' --exclude='./dev/*'
 
-# install gt and the patched ModemManager (dist/usr/sbin/ModemManager replaces
-# the daemon of the modemmanager package; its udev rules and unit stay)
+# install gt; the patched ModemManager is installed into the rootfs by
+# scripts/build_modemmanager.sh as the modemmanager-openstick package, so
+# dist/usr/sbin/ModemManager must not be copied over it any more
 cp -a dist/* mnt
+rm -f mnt/usr/sbin/ModemManager
 
 umount mnt
 

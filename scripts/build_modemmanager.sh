@@ -77,6 +77,7 @@ MM_URL=${MM_URL:-"${MM_POOL}${MM_TARBALL}"}
 HERE=$(cd "$(dirname "$0")" && pwd)
 BUILD=$(pwd)/build-modemmanager
 DIST=$(pwd)/dist
+FILES=$(pwd)/files
 # The source lives inside the chroot so the chroot can see it; it is removed at
 # the end together with the build.
 SRC_IN_CHROOT=/tmp/mm-build
@@ -246,13 +247,11 @@ chroot_run "
     strip build/src/ModemManager
 "
 
-install -m 0755 "${MM_SRC}/build/src/ModemManager" "${DIST}/usr/sbin/ModemManager"
-
 # Guard: the binary has to be runnable on the image, and it has to actually run.
 # A cross build could not be checked this way, which is how a binary linked
 # against the runner's newer glibc ended up in an image that ships the older
 # glibc of Debian stable.
-sh "${HERE}/check-glibc.sh" "${CHROOT}" "${DIST}/usr/sbin/ModemManager"
+sh "${HERE}/check-glibc.sh" "${CHROOT}" "${MM_SRC}/build/src/ModemManager"
 version_out=$(chroot_run "${SRC_IN_CHROOT}/build/src/ModemManager --version" 2>&1 | head -1)
 case "${version_out}" in
     *"ModemManager ${MM_VERSION}"*)
@@ -263,11 +262,71 @@ case "${version_out}" in
         exit 1 ;;
 esac
 
-echo "ModemManager ${MM_VERSION}: $(wc -c < "${DIST}/usr/sbin/ModemManager") bytes -> dist/usr/sbin/ModemManager"
+
+# ---- package as a real .deb -------------------------------------------------
+# A separate package, modemmanager-openstick, that owns only /usr/sbin/ModemManager
+# and depends on the distro modemmanager package for everything else (udev
+# rules, D-Bus policy, mmcli, libraries, unit). Replaces: modemmanager lets
+# dpkg hand the daemon file over to this package instead of leaving it
+# "replaced behind dpkg's back" as the old copy in build_images.sh did.
+# The image's database then records what is really installed, and
+# `apt upgrade` of the distro package can no longer put the stock daemon
+# back: dpkg would hit the file conflict, and the hold/pin in setup.sh
+# keeps the distro package out of candidate selection anyway.
+#
+# It is built inside the chroot with the chroot's own dpkg-deb, so the
+# control tarball is native arm64.
+MM_DEB_REV=${MM_DEB_REV:-1}
+MM_PKG_VER="${MM_VERSION}+openstick${MM_DEB_REV}"
+MM_DEB_NAME="modemmanager-openstick_${MM_PKG_VER}_arm64.deb"
+MM_DEBDIR="${MM_SRC}/deb"
+rm -rf "${MM_DEBDIR}"
+mkdir -p "${MM_DEBDIR}/DEBIAN" "${MM_DEBDIR}/usr/sbin"
+install -m 0755 "${MM_SRC}/build/src/ModemManager" "${MM_DEBDIR}/usr/sbin/ModemManager"
+# size of the payload in KiB for Installed-Size
+MM_SIZE=$(du -sk --exclude=DEBIAN "${MM_DEBDIR}" | cut -f1)
+# The distro package version this daemon was built against; it stays installed
+# and provides the data files, and it must not be newer than what the daemon
+# was built from, so Breaks/Replaces are bounded by the upstream version.
+MM_DISTRO_VER=$(chroot_run "dpkg-query -W -f='\${Version}' modemmanager" 2>/dev/null || true)
+cat > "${MM_DEBDIR}/DEBIAN/control" <<EOF
+Package: modemmanager-openstick
+Version: ${MM_PKG_VER}
+Architecture: arm64
+Maintainer: OpenStick-Builder <root@openstick>
+Section: net
+Priority: optional
+Depends: modemmanager (<= ${MM_VERSION})
+Breaks: modemmanager (<< ${MM_VERSION})
+Replaces: modemmanager (<< ${MM_VERSION})
+Installed-Size: ${MM_SIZE}
+Description: ModemManager daemon patched for the UFI001C modem
+ Build of upstream ModemManager ${MM_VERSION} for the OpenStick image.
+ The daemon does not send the NAS "Get Preferred Networks" request that
+ makes the UFI001C modem firmware stop answering QMI. All plugins are
+ built into the daemon (-Dbuiltin_plugins=true), so only the single
+ /usr/sbin/ModemManager binary is shipped and no plugin directory is
+ needed. udev rules, D-Bus policy, mmcli and the unit file come from the
+ distro modemmanager package, which must stay installed.
+ .
+ Built against distro modemmanager ${MM_DISTRO_VER:-unknown}.
+EOF
+chmod 0644 "${MM_DEBDIR}/DEBIAN/control"
+chroot_run "cd ${SRC_IN_CHROOT}/deb && dpkg-deb --root-owner-group -Zzstd --build . ../${MM_DEB_NAME}"
+mkdir -p "${FILES}"
+install -m 0644 "${MM_SRC}/${MM_DEB_NAME}" "${FILES}/${MM_DEB_NAME}"
+echo "ModemManager ${MM_VERSION}: packaged -> files/${MM_DEB_NAME}"
+
+# Install into the rootfs now, so dpkg owns /usr/sbin/ModemManager. The distro
+# package stays installed underneath and keeps providing the data files.
+chroot_run "dpkg -i ${SRC_IN_CHROOT}/${MM_DEB_NAME}"
+chroot_run "dpkg-query -W -f='\${Package} \${Version} \${Status}\n' modemmanager modemmanager-openstick"
+chroot_run "ls -l /usr/sbin/ModemManager && dpkg -S /usr/sbin/ModemManager"
 
 # Drop the build dependencies and the source again: the runtime libraries stay,
 # and the distro's modemmanager package depends on them.
 chroot_run "apt-get purge -qqy \$(cat ${SRC_IN_CHROOT}/deps.txt) && apt-get autoremove --purge -qqy && apt-get clean && rm -rf /var/lib/apt/lists/*"
 rm -rf "${MM_SRC}"
 
+# keep the source download out of the tree; the .deb stays in files/
 rm -rf "${BUILD}"

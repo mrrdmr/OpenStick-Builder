@@ -396,11 +396,18 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   `load_preferred_networks` vfunc assignments from `src/mm-sim-qmi.c`, so the
   edit does not depend on the line numbers of a particular release (the build
   fails if the two assignments are not found).
-  Because dpkg does not know the daemon was replaced, `scripts/setup.sh` holds
-  the `modemmanager` package (`apt-mark hold`) and pins it with
-  `Pin-Priority: -1` in `/etc/apt/preferences.d/modemmanager`: without that a
-  later `apt upgrade` would put the stock daemon back and LTE would stop
-  working.
+  The patched daemon is packaged as its own Debian package,
+  `modemmanager-openstick_<version>+openstick1` (only `/usr/sbin/ModemManager`;
+  the build uses `-Dbuiltin_plugins=true`, so all plugins are compiled into
+  the daemon and no plugin directory is shipped. udev rules, D-Bus policy,
+  `mmcli` and the unit stay owned by the distro package, which remains
+  installed as a dependency) and installed into the rootfs by the same
+  script, so dpkg owns the file. The `.deb` is also published as the `modemmanager-deb` artifact
+  and inside `files/`, for installing on a running device:
+  `sudo dpkg -i modemmanager-openstick_*_arm64.deb`.
+  `scripts/setup.sh` additionally holds and pins the `modemmanager` package
+  (`apt-mark hold`, `Pin-Priority: -1` in `/etc/apt/preferences.d/modemmanager`)
+  so that a later `apt upgrade` cannot replace it with the stock daemon.
 
   The udev rule `/etc/udev/rules.d/50-bam-dmux-a2.rules` pins
   `power/control=on` on `4080000.remoteproc:bam-dmux`. Without it the driver
