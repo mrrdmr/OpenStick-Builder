@@ -61,6 +61,22 @@ apt-get install -qqy --no-install-recommends \
     udev \
     wpasupplicant
 
+# The image replaces the daemon of the distro modemmanager package with a
+# patched build (scripts/build_modemmanager.sh): the stock binary asks the
+# UFI001C firmware for the preferred networks and the modem stops answering
+# QMI. dpkg does not know about that replacement, so a distro update of the
+# package would silently put the stock daemon back and break LTE. Hold it and
+# pin it out of candidate selection.
+apt-mark hold modemmanager
+mkdir -p /etc/apt/preferences.d
+cat << 'EOF' > /etc/apt/preferences.d/modemmanager
+# /usr/sbin/ModemManager is replaced by the patched build, see
+# scripts/build_modemmanager.sh; keep the distro package out of upgrades.
+Package: modemmanager
+Pin: version *
+Pin-Priority: -1
+EOF
+
 apt-get autoremove -qqy
 apt-get clean
 rm -rf /var/lib/apt/lists/* /var/cache/debconf/*-old /usr/share/doc/* /usr/share/man/* /usr/share/info/*

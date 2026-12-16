@@ -396,6 +396,11 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   `load_preferred_networks` vfunc assignments from `src/mm-sim-qmi.c`, so the
   edit does not depend on the line numbers of a particular release (the build
   fails if the two assignments are not found).
+  Because dpkg does not know the daemon was replaced, `scripts/setup.sh` holds
+  the `modemmanager` package (`apt-mark hold`) and pins it with
+  `Pin-Priority: -1` in `/etc/apt/preferences.d/modemmanager`: without that a
+  later `apt upgrade` would put the stock daemon back and LTE would stop
+  working.
 
   The udev rule `/etc/udev/rules.d/50-bam-dmux-a2.rules` pins
   `power/control=on` on `4080000.remoteproc:bam-dmux`. Without it the driver
