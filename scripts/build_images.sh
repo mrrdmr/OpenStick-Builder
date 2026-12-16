@@ -27,7 +27,6 @@ tar xpf rootfs.tgz -C mnt --exclude='./boot/*' --exclude='./root/*' --exclude='.
 # scripts/build_modemmanager.sh as the modemmanager-openstick package, so
 # dist/usr/sbin/ModemManager must not be copied over it any more
 cp -a dist/* mnt
-rm -f mnt/usr/sbin/ModemManager
 
 umount mnt
 
