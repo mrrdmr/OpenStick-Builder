@@ -94,6 +94,7 @@ AWGT_VER=$(printf '%s' "${AWGT_VERSION}" | sed 's/^v//')
 # completion detection are forced off so the image's nodoc policy is respected
 # (no man pages shipped).
 chroot_run "set -e
+    dpkg-query -W -f='\${Package}\n' | sort > /tmp/awgt.pkgs.before
     apt-get update -qqy
     apt-get install -qqy --no-install-recommends build-essential > /dev/null
     cd ${SRC_IN_CHROOT}/src
@@ -147,6 +148,19 @@ case "${version_out}" in
 esac
 
 # ---- clean up ----------------------------------------------------------------
-chroot_run "apt-get purge -qqy build-essential && apt-get autoremove --purge -qqy && apt-get clean && rm -rf /var/lib/apt/lists/*"
+# Purge everything this step installed (the package list difference against the
+# snapshot taken before apt-get), except amneziawg-tools itself: a plain
+# "purge build-essential && autoremove" left gcc, cpp, make, dpkg-dev and the
+# compiler runtime behind (they had been marked manual by an earlier step), and
+# the apt lists and package cache stayed in the image too - together ~350 MiB
+# of build-only files that then went into rootfs.tgz.
+chroot_run "set -e
+    dpkg-query -W -f='\${Package}\n' | sort > /tmp/awgt.pkgs.after
+    comm -13 /tmp/awgt.pkgs.before /tmp/awgt.pkgs.after | grep -vx amneziawg-tools > /tmp/awgt.pkgs.purge || true
+    if [ -s /tmp/awgt.pkgs.purge ]; then apt-get purge -qqy \$(cat /tmp/awgt.pkgs.purge); fi
+    apt-get autoremove --purge -qqy
+    apt-get clean
+    rm -rf /var/lib/apt/lists/* /tmp/awgt.pkgs.*
+"
 rm -rf "${AWGT_SRC}" "${AWGT_SRC}-pkg" "${AWGT_DEBDIR}"
 rm -f "${BUILD}/awg-tools.tar.gz"

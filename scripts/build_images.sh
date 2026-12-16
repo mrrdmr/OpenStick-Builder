@@ -13,6 +13,13 @@ for f in usr/sbin/ModemManager usr/bin/awg usr/bin/awg-quick; do
     fi
 done
 
+# The build steps clean their toolchains and the apt caches out of the chroot;
+# fail loudly if any of that is back, it adds hundreds of MiB to the image.
+if [ -n "$(ls -A "${CHROOT}/var/lib/apt/lists" 2>/dev/null)" ] || [ -e "${CHROOT}/usr/bin/gcc" ]; then
+    echo "build_images: build leftovers in ${CHROOT} (apt lists or gcc present)" >&2
+    exit 1
+fi
+
 rm -f rootfs.tgz
 tar -czpf rootfs.tgz -C "${CHROOT}" .
 

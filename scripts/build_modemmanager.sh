@@ -213,6 +213,7 @@ if grep -qE 'base_sim_class->load_preferred_networks' "${MM_SIM_QMI}"; then
 fi
 
 chroot_run "set -e
+    dpkg-query -W -f='\${Package}\n' | sort > ${SRC_IN_CHROOT}/pkgs.before
     apt-get update -qqy
     pkgs='${MM_BUILD_DEPS} ${MM_DEV}'
     apt-get install -qqy --no-install-recommends \$pkgs
@@ -326,7 +327,19 @@ chroot_run "ls -l /usr/sbin/ModemManager && dpkg -S /usr/sbin/ModemManager"
 
 # Drop the build dependencies and the source again: the runtime libraries stay,
 # and the distro's modemmanager package depends on them.
-chroot_run "apt-get purge -qqy \$(cat ${SRC_IN_CHROOT}/deps.txt) && apt-get autoremove --purge -qqy && apt-get clean && rm -rf /var/lib/apt/lists/*"
+# Purge everything the step installed (difference against the snapshot taken
+# before apt-get), keeping the distro modemmanager and our own package. The
+# explicit list in deps.txt was not enough: autoremove kept the compiler and
+# its runtime because an earlier step had marked them manual, and the apt lists
+# and cache stayed in the rootfs.
+chroot_run "set -e
+    dpkg-query -W -f='\${Package}\n' | sort > ${SRC_IN_CHROOT}/pkgs.after
+    comm -13 ${SRC_IN_CHROOT}/pkgs.before ${SRC_IN_CHROOT}/pkgs.after | grep -vxE 'modemmanager|modemmanager-openstick' > ${SRC_IN_CHROOT}/pkgs.purge || true
+    if [ -s ${SRC_IN_CHROOT}/pkgs.purge ]; then apt-get purge -qqy \$(cat ${SRC_IN_CHROOT}/pkgs.purge); fi
+    apt-get autoremove --purge -qqy
+    apt-get clean
+    rm -rf /var/lib/apt/lists/* ${SRC_IN_CHROOT}/pkgs.* ${SRC_IN_CHROOT}/deps.txt
+"
 rm -rf "${MM_SRC}"
 
 # keep the source download out of the tree; the .deb stays in debs/

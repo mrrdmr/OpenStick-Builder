@@ -10,9 +10,10 @@ if [ -x ${CHROOT}/usr/bin/qemu-aarch64-static ]; then
     QEMU=qemu-aarch64-static
 fi
 
-# install gt dependencies
-chroot ${CHROOT} ${QEMU} /bin/sh \
-    -c " apt update; apt install libconfig-dev -y"
+# install gt dependencies (snapshot first, so the cleanup below removes exactly
+# what this step pulled in)
+chroot ${CHROOT} ${QEMU} /bin/sh -c \
+    "dpkg-query -W -f='\${Package}\n' | sort > /tmp/gt.pkgs.before; apt-get update -qqy; apt-get install -qqy --no-install-recommends libconfig-dev"
 
 # build and install gt
 (
@@ -59,3 +60,9 @@ cp -a configs/templates dist/etc/gt
 # runner can execute it.  Fail the build if it needs a newer glibc than the image
 # has, instead of shipping a binary that cannot start.
 sh "$(cd "$(dirname "$0")" && pwd)/check-glibc.sh" "${CHROOT}" dist/usr/bin/gt
+
+# Remove what the build installed into the chroot (libconfig-dev and its
+# dependencies) and the apt lists/cache: rootfs.tgz is built from this chroot
+# afterwards, and build-only files must not end up in the image.
+chroot ${CHROOT} ${QEMU} /bin/sh -c \
+    "dpkg-query -W -f='\${Package}\n' | sort > /tmp/gt.pkgs.after; comm -13 /tmp/gt.pkgs.before /tmp/gt.pkgs.after > /tmp/gt.pkgs.purge || true; if [ -s /tmp/gt.pkgs.purge ]; then apt-get purge -qqy \$(cat /tmp/gt.pkgs.purge); fi; apt-get autoremove --purge -qqy; apt-get clean; rm -rf /var/lib/apt/lists/* /tmp/gt.pkgs.*"
