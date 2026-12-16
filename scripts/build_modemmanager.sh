@@ -217,9 +217,19 @@ chroot_run "set -e
 
 
 # Native build, so no cross file: meson and the compiler are the chroot's own.
+# Only enable the generic and qcom_soc plugins needed for MSM8916;
+# disable all other vendor plugins discovered in meson_options.txt to speed up
+# the QEMU build and keep the binary small.
 chroot_run "
     set -e
     cd ${SRC_IN_CHROOT}
+    plugin_flags=\$(grep -oE \"'plugin_[a-z0-9_]+'\" src/meson_options.txt | tr -d \"'\" | sort -u | while read -r opt; do
+        case \"\$opt\" in
+            plugin_generic|plugin_qcom_soc) printf -- '-D%s=enabled ' \"\$opt\" ;;
+            *) printf -- '-D%s=disabled ' \"\$opt\" ;;
+        esac
+    done)
+
     # systemdsystemunitdir=no: this build only contributes the daemon binary (it is
     # copied below; meson install is never run) and the unit files in the image come
     # from the distribution's modemmanager package. Otherwise meson insists on
@@ -230,7 +240,8 @@ chroot_run "
         -Dsystemdsystemunitdir=no \
         -Dintrospection=false -Dman=false -Dgtk_doc=false -Dbash_completion=false \
         -Dtests=false -Dexamples=false -Dbuiltin_plugins=true \
-        -Dudevdir=/lib/udev -Dsystemd_suspend_resume=false -Dsystemd_journal=false
+        -Dudevdir=/lib/udev -Dsystemd_suspend_resume=false -Dsystemd_journal=false \
+        \$plugin_flags
     ninja -C build src/ModemManager
     strip build/src/ModemManager
 "
