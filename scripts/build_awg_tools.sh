@@ -21,6 +21,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CHROOT=${CHROOT:-$(pwd)/rootfs}
 BUILD=$(pwd)/build-awg-tools
+DIST=$(pwd)/dist
 FILES=$(pwd)/files
 
 if [ ! -x "${CHROOT}/usr/bin/dpkg" ]; then
@@ -143,6 +144,13 @@ case "${version_out}" in
     *"${AWGT_VER}"*|*"wg"*) : ;;
     *) echo "build_awg_tools: awg does not run in the chroot: ${version_out}" >&2; exit 1 ;;
 esac
+
+# ---- stage into dist/ for build_images.sh ----------------------------------
+mkdir -p "${DIST}/usr/bin" "${DIST}/etc/amnezia/amneziawg"
+install -m 0755 "${AWGT_SRC}-pkg/usr/bin/awg" "${DIST}/usr/bin/awg"
+if [ -f "${AWGT_SRC}-pkg/usr/bin/awg-quick" ]; then
+    install -m 0755 "${AWGT_SRC}-pkg/usr/bin/awg-quick" "${DIST}/usr/bin/awg-quick"
+fi
 
 # ---- clean up ----------------------------------------------------------------
 chroot_run "apt-get purge -qqy build-essential && apt-get autoremove --purge -qqy && apt-get clean && rm -rf /var/lib/apt/lists/*"
