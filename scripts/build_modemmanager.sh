@@ -189,9 +189,16 @@ tar -xf "${BUILD}/ModemManager.tar" -C "${MM_SRC}/src" --strip-components=1
 # stops if the two assignments are not found exactly as expected - a future
 # ModemManager that renamed or restructured them must be looked at, not
 # silently built unpatched.
-MM_SIM_QMI="${MM_SRC}/src/mm-sim-qmi.c"
+# The tarball is unpacked with --strip-components=1 into ${MM_SRC}/src, so the
+# source root is ${MM_SRC}/src and the file is ${MM_SRC}/src/src/mm-sim-qmi.c.
+MM_SIM_QMI="${MM_SRC}/src/src/mm-sim-qmi.c"
+if [ ! -f "${MM_SIM_QMI}" ]; then
+    echo "build_modemmanager: ${MM_SIM_QMI} not found after extraction" >&2
+    exit 1
+fi
 mm_assign_re='^[[:space:]]*base_sim_class->load_preferred_networks(_finish)?[[:space:]]*=[[:space:]]*load_preferred_networks(_finish)?[[:space:]]*;'
 mm_n=$(grep -cE "${mm_assign_re}" "${MM_SIM_QMI}" || true)
+mm_n=${mm_n:-0}
 if [ "${mm_n}" -ne 2 ]; then
     echo "build_modemmanager: ${MM_SIM_QMI}: expected 2 load_preferred_networks vfunc assignments, found ${mm_n}" >&2
     exit 1
