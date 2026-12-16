@@ -174,10 +174,33 @@ else
 fi
 tar -xf "${BUILD}/ModemManager.tar" -C "${MM_SRC}/src" --strip-components=1
 
-# The UFI001C firmware stops answering QMI while a preferred-networks request is
-# outstanding (see the patch for details)
-# The patch is written against 1.24.x (verified to apply to 1.24.0 and 1.24.2).
-patch -d "${MM_SRC}/src" -p1 --forward < "${HERE}/patches/modemmanager-skip-preferred-networks.patch"
+# The UFI001C firmware never answers the NAS "Get Preferred Networks" request
+# that ModemManager sends while loading the SIM, and while that request is
+# outstanding it stops answering every other QMI request as well (even CTL
+# "Allocate CID" from other clients), so an unpatched ModemManager marks the
+# modem invalid a few seconds after start.  The list is informational: leave
+# the two load_preferred_networks() vfuncs unset on the QMI SIM class and the
+# feature is reported as unsupported, the way the option and iridium plugins
+# do.
+#
+# Edited with sed instead of a context diff, so the change does not depend on
+# the line numbers or the surrounding code of one release (checked on 1.24.0
+# and 1.24.2, where it produces the same file as the old patch).  The build
+# stops if the two assignments are not found exactly as expected - a future
+# ModemManager that renamed or restructured them must be looked at, not
+# silently built unpatched.
+MM_SIM_QMI="${MM_SRC}/src/mm-sim-qmi.c"
+mm_assign_re='^[[:space:]]*base_sim_class->load_preferred_networks(_finish)?[[:space:]]*=[[:space:]]*load_preferred_networks(_finish)?[[:space:]]*;'
+mm_n=$(grep -cE "${mm_assign_re}" "${MM_SIM_QMI}" || true)
+if [ "${mm_n}" -ne 2 ]; then
+    echo "build_modemmanager: ${MM_SIM_QMI}: expected 2 load_preferred_networks vfunc assignments, found ${mm_n}" >&2
+    exit 1
+fi
+sed -i -E "/${mm_assign_re}/d" "${MM_SIM_QMI}"
+if grep -qE 'base_sim_class->load_preferred_networks' "${MM_SIM_QMI}"; then
+    echo "build_modemmanager: ${MM_SIM_QMI}: load_preferred_networks assignments still present after sed" >&2
+    exit 1
+fi
 
 chroot_run "set -e
     apt-get update -qqy

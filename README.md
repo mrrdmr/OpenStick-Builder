@@ -386,15 +386,16 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
 
   The distro package is used as-is for its data files (udev rules, D-Bus
   policy, mmcli) but its daemon is replaced during the build by a patched
-  cross-compile: [`scripts/build_modemmanager.sh`](scripts/build_modemmanager.sh)
-  applies
-  [`scripts/patches/modemmanager-skip-preferred-networks.patch`](scripts/patches/modemmanager-skip-preferred-networks.patch).
+  build of the upstream source: [`scripts/build_modemmanager.sh`](scripts/build_modemmanager.sh).
   The modem firmware never answers the NAS "Get Preferred Networks" request
   that ModemManager sends while loading the SIM, and while that request is
   outstanding it stops answering every other QMI request as well, so an
   unpatched ModemManager marks the modem invalid a few seconds after start.
   The patch leaves the preferred-networks feature reported as unsupported,
-  the way other plugins already do.
+  the way other plugins already do: `sed` drops the two
+  `load_preferred_networks` vfunc assignments from `src/mm-sim-qmi.c`, so the
+  edit does not depend on the line numbers of a particular release (the build
+  fails if the two assignments are not found).
 
   The udev rule `/etc/udev/rules.d/50-bam-dmux-a2.rules` pins
   `power/control=on` on `4080000.remoteproc:bam-dmux`. Without it the driver
