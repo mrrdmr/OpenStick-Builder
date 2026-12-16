@@ -2,10 +2,6 @@
 
 CHROOT=${CHROOT=$(pwd)/rootfs}
 
-#actual rootfs
-rm -f rootfs.tgz
-tar -czpf rootfs.tgz -C "${CHROOT}" .
-
 #package rootfs
 rm -f rootfs.raw boot.raw
 mkdir -p files mnt
