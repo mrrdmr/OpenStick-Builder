@@ -130,7 +130,7 @@ Description: AmneziaWG userspace tools (awg, awg-quick)
 EOF
 chmod 0644 "${AWGT_DEBDIR}/DEBIAN/control"
 AWGT_DEB_NAME="amneziawg-tools_${AWGT_VER}_arm64.deb"
-chroot_run "cd ${SRC_IN_CHROOT}-deb && dpkg-deb --root-owner-group -Zzstd --build . ../${AWGT_DEB_NAME}"
+chroot_run "dpkg-deb --root-owner-group -Zzstd --build ${SRC_IN_CHROOT}-deb ${SRC_IN_CHROOT}/${AWGT_DEB_NAME}"
 install -m 0644 "${AWGT_SRC}/${AWGT_DEB_NAME}" "${FILES}/${AWGT_DEB_NAME}"
 echo "amneziawg-tools ${AWGT_VER}: packaged -> files/${AWGT_DEB_NAME}"
 
