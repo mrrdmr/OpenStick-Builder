@@ -27,6 +27,9 @@ jobs:
       - name: Build ModemManager (patched for the UFI001C modem)
         run: sudo sh -e scripts/build_modemmanager.sh
 
+      - name: Build AmneziaWG tools (awg, awg-quick)
+        run: sudo sh -e scripts/build_awg_tools.sh
+
       - name: Build gadget-tool
         run: sudo sh -e scripts/build_gt.sh
 

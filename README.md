@@ -409,6 +409,19 @@ The calibration partitions (`fsc`, `fsg`, `modem`, `modemst1`, `modemst2`, `pers
   (`apt-mark hold`, `Pin-Priority: -1` in `/etc/apt/preferences.d/modemmanager`)
   so that a later `apt upgrade` cannot replace it with the stock daemon.
 
+### AmneziaWG
+
+The image ships the AmneziaWG userspace tools: [`scripts/build_awg_tools.sh`](scripts/build_awg_tools.sh)
+builds `awg` and `awg-quick` from the newest
+[amnezia-vpn/amneziawg-tools](https://github.com/amnezia-vpn/amneziawg-tools)
+release (the release zips there are x86-only, so the tag source tarball is
+used) inside the rootfs chroot, packages them as
+`files/amneziawg-tools_<version>_arm64.deb` and installs that package into
+the image (`Depends: bash, iproute2`, configs in `/etc/amnezia/amneziawg/`).
+The matching kernel module `amneziawg.ko` comes from the
+[linux-MSM8916](https://github.com/mrrdmr/linux-MSM8916) kernel deb
+(`kernel-deb` workflow, `awg_version` input), not from this repository.
+
   The udev rule `/etc/udev/rules.d/50-bam-dmux-a2.rules` pins
   `power/control=on` on `4080000.remoteproc:bam-dmux`. Without it the driver
   suspends one second after the last TX, `bam_dmux_pm_quiesce()` disarms the RX
