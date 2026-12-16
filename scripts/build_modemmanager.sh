@@ -287,7 +287,7 @@ install -m 0755 "${MM_SRC}/build/src/ModemManager" "${MM_DEBDIR}/usr/sbin/ModemM
 MM_SIZE=$(du -sk --exclude=DEBIAN "${MM_DEBDIR}" | cut -f1)
 # The distro package version this daemon was built against; it stays installed
 # and provides the data files, and it must not be newer than what the daemon
-# was built from, so Breaks/Replaces are bounded by the upstream version.
+# was built from, so Replaces is bounded by the upstream version.
 MM_DISTRO_VER=$(chroot_run "dpkg-query -W -f='\${Version}' modemmanager" 2>/dev/null || true)
 cat > "${MM_DEBDIR}/DEBIAN/control" <<EOF
 Package: modemmanager-openstick
@@ -297,7 +297,6 @@ Maintainer: OpenStick-Builder <root@openstick>
 Section: net
 Priority: optional
 Depends: modemmanager (<= ${MM_VERSION})
-Breaks: modemmanager (<< ${MM_VERSION})
 Replaces: modemmanager (<< ${MM_VERSION})
 Installed-Size: ${MM_SIZE}
 Description: ModemManager daemon patched for the UFI001C modem
