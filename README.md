@@ -283,7 +283,7 @@ All of them are in the `compatible` of their devicetree followed by `qcom,msm891
 - Maximize the `rootfs` partition:
 
   ```shell
-  resize2fs /dev/disk/by-partlabel/rootfs
+  sudo resize2fs /dev/disk/by-partlabel/rootfs
   ```
 
 - Update the kernel with the deb from the [releases](https://github.com/mrrdmr/linux-MSM8916/releases) page:
