@@ -2,10 +2,23 @@ name: Build
 
 on:
   workflow_dispatch:
+    inputs:
+      awg_tools:
+        description: 'Build and install the AmneziaWG tools (awg, awg-quick)'
+        type: boolean
+        required: false
+        default: true
+      awg_version:
+        description: 'AmneziaWG tools release tag (amnezia-vpn/amneziawg-tools); "latest" or empty = newest release'
+        type: string
+        required: false
+        default: 'latest'
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      AWGT_VERSION: ${{ inputs.awg_version || 'latest' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -27,8 +40,16 @@ jobs:
       - name: Build ModemManager (patched for the UFI001C modem)
         run: sudo sh -e scripts/build_modemmanager.sh
 
+      - name: Install firmware (Venus + WCNSS NV)
+        run: sudo sh -e scripts/install_firmware.sh
+
       - name: Build AmneziaWG tools (awg, awg-quick)
-        run: sudo sh -e scripts/build_awg_tools.sh
+        if: inputs.awg_tools
+        run: |
+          case "${AWGT_VERSION}" in
+            *[!A-Za-z0-9._-]*) echo "invalid awg_version: ${AWGT_VERSION}" >&2; exit 1 ;;
+          esac
+          sudo sh -e scripts/build_awg_tools.sh
 
       - name: Build gadget-tool
         run: sudo sh -e scripts/build_gt.sh
@@ -50,6 +71,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload AmneziaWG tools deb
+        if: inputs.awg_tools
         uses: actions/upload-artifact@v4
         with:
           name: amneziawg-deb
