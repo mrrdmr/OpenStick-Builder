@@ -210,7 +210,7 @@ LTE is a *backup* uplink next to the station: `wlan0` has route metric 200 and `
 
 **If LTE connects, gets an address, but no traffic passes** (`RX: 0` on `ip -s link show wwan0`), the APN is empty and your operator does not answer the automatic APN request (MegaFon RUS does). Pin it with `net-ctl.sh set-apn internet`.
 
-ModemManager is the only user of the modem's QMI port: the UFI001C firmware only passes IP packets for a call whose WDS client was bound to the data port (`a2-mux-rmnet0`, raw-ip) before the call started. `qmicli` cannot combine that binding with `--wds-start-network` in one process, so a call made with qmicli comes up and passes no data.
+ModemManager is the only user of the modem's QMI port: some MSM8916 firmware only passes IP packets for a call whose WDS client was bound to the data port (`a2-mux-rmnet0`, raw-ip) before the call started. `qmicli` cannot combine that binding with `--wds-start-network` in one process, so a call made with qmicli comes up and passes no data.
 
 The distro `modemmanager` package provides the data files (udev rules, D-Bus policy, `mmcli`, the unit). Its daemon is replaced by [`scripts/build_modemmanager.sh`](scripts/build_modemmanager.sh):
 
@@ -277,7 +277,7 @@ sed -i 's/thwc-ufi001c/<BOARD>/' /boot/extlinux/extlinux.conf
 | `msm8916-generic-mifib-v12` | `mifib-v12,generic` |
 | `msm8916-generic-mifid` | `mifid,generic` |
 
-All of them are in the `compatible` of their devicetree followed by `qcom,msm8916`. A different device tree is not the whole story: board specific bootloader features (the recovery button, for example) need an `aboot.mbn` built with the matching `LK2ND_COMPATIBLE` in `scripts/build_hyp_aboot.sh`, and the LTE and Wi-Fi notes above were written for the UFI001C.
+All of them are in the `compatible` of their devicetree followed by `qcom,msm8916`. A different device tree is not the whole story: board specific bootloader features (the recovery button, for example) need an `aboot.mbn` built with the matching `LK2ND_COMPATIBLE` in `scripts/build_hyp_aboot.sh`.
 
 ### Maintenance
 - Maximize the `rootfs` partition:
