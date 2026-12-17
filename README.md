@@ -114,7 +114,7 @@ What the image deliberately leaves out:
 
   This wipes the calibration unless you write it back afterwards (`edl w <partition> <file>`).
 
-- or use [openstick-installer](https://github.com/Basistiy/openstick-installer), which backs up the calibration, refuses to flash when a critical partition would stay blank, injects the partition files in place and reads the image back to verify the write. Drop `openstick-full-emmc.zip` into its `dist/` folder as is, and put `fsc.bin`, `fsg.bin`, `modemst1.bin`, `modemst2.bin`, `persist.bin` and `sec.bin` (`modem.bin` optional) into its `calibration/` folder.
+- or use [openstick-installer](https://github.com/mrrdmr/openstick-installer), which backs up the calibration, refuses to flash when a critical partition would stay blank, injects the partition files in place and reads the image back to verify the write. Drop `openstick-full-emmc.zip` into its `dist/` folder as is, and put `fsc.bin`, `fsg.bin`, `modemst1.bin`, `modemst2.bin`, `persist.bin` and `sec.bin` (`modem.bin` optional) into its `calibration/` folder.
 
 The image is built for **UFI001C** (`thwc,ufi001c`): `aboot` and the device tree are board specific, a stick of another board needs a rebuild (see [Other boards](#other-boards)). Its size is `FULL_EMMC_SECTORS` (default `7340032`, 3.5 GiB); set it to the sector count of a larger eMMC (`blockdev --getsz /dev/mmcblk0`), but keep it below the device size.
 
