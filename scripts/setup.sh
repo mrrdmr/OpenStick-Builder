@@ -1286,3 +1286,15 @@ vm.vfs_cache_pressure=100
 vm.dirty_background_ratio=5
 vm.dirty_ratio=10
 EOF
+
+# ==============================================================================
+# 8. Enable TCP BBR congestion control (without sch_fq)
+# ==============================================================================
+mkdir -p /etc/modules-load.d
+cat << 'EOF' > /etc/modules-load.d/bbr.conf
+tcp_bbr
+EOF
+
+cat << 'EOF' > /etc/sysctl.d/99-bbr.conf
+net.ipv4.tcp_congestion_control=bbr
+EOF
