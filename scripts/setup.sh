@@ -1000,20 +1000,48 @@ apply_lte() {
             save_config
             # ModemManager is unloaded while LTE is off (see "off" below); the
             # gsm connection needs it, so start it before asking NM to connect.
-            # The modem takes a few seconds to be re-probed; until then nmcli
-            # fails and the profile autoconnect starts the call when it appears.
-            systemctl start ModemManager.service 2>/dev/null || true
-            if nmcli connection up lte; then
+            # A freshly started ModemManager takes a while to re-probe the
+            # modem, so wait for it to appear - but only when we started it
+            # ourselves: at boot (--boot) MM is already running and the modem
+            # may have no SIM, and the boot must not stall behind that.
+            WAIT=0
+            if ! systemctl is-active --quiet ModemManager.service; then
+                systemctl start ModemManager.service 2>/dev/null || true
+                WAIT=45
+                echo "LTE: starting ModemManager, waiting for the modem..." >&2
+            fi
+            MODEM=""
+            STATE=""
+            REASON=""
+            i=0
+            while :; do
+                MODEM=$(find_modem)
+                if [ -n "$MODEM" ]; then
+                    STATE=$(mm_value modem.generic.state -m "$MODEM")
+                    REASON=$(mm_value modem.generic.state-failed-reason -m "$MODEM")
+                    break
+                fi
+                [ "$i" -ge "$WAIT" ] && break
+                i=$((i + 1))
+                sleep 1
+            done
+            if [ "$STATE" = "failed" ]; then
+                # e.g. failed reason sim-missing: nothing to connect yet, the
+                # profile is on autoconnect and the SIM is picked up when it
+                # is inserted.
+                echo "LTE: on, but the modem is not usable (state failed: ${REASON:-unknown}); autoconnect will start the call when it recovers" >&2
+            elif nmcli connection up lte 2>/dev/null; then
                 if [ -n "$MODEM_APN" ]; then
                     echo "LTE: ON (APN: ${MODEM_APN})"
                 else
                     echo "LTE: ON (APN: auto; if the call connects but passes no traffic, pin one with 'set-apn <apn>')"
                 fi
             else
-                # Normal at boot: the modem is still registering and the SIM may
-                # not be seen yet.  The profile now has autoconnect=true, so NM
-                # starts the call as soon as the modem reports a network.
-                echo "LTE: modem is not ready yet (no SIM or no registration), autoconnect will start the call when it is" >&2
+                # Normal at boot or right after "lte on": the modem is still
+                # registering and the SIM may not be seen yet.  The profile now
+                # has autoconnect=true, so NM starts the call as soon as the
+                # modem reports a network.
+                echo "LTE: modem is not ready yet (state: ${STATE:-unknown}); autoconnect will start the call when it registers" >&2
             fi
             ;;
         off)
