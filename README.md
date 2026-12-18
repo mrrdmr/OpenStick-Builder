@@ -14,7 +14,16 @@ The kernel, modules and device trees are not built here: they come from the `lin
    | `openstick-debian` | `boot.bin`, `rootfs.bin` (sparse fastboot images), `gpt_both0.bin`, the bootloader images |
    | `openstick-full-emmc` | `openstick-full_emmc.bin` (see [one-shot flash](#alternative-one-shot-flash-of-a-full-emmc-image)) |
    | `modemmanager-deb` | `modemmanager-openstick_<version>_arm64.deb` |
-   
+
+### Locally
+On a Debian/Ubuntu host, as root — `install_deps.sh` installs the build packages (including the cross compilers and `qemu-user` for the arm64 `chroot`):
+
+```shell
+sudo ./build.sh
+```
+
+`build.sh` runs the same steps as the workflow. `AWG_TOOLS=0 sudo ./build.sh` skips the AmneziaWG tools, `AWGT_VERSION=<tag>` pins their release instead of the newest one. The outputs are the same as the workflow artifacts: `files/` (fastboot images `boot.bin`, `rootfs.bin`, `gpt_both0.bin`, bootloader images), `debs/` (`modemmanager-openstick`, `amneziawg-tools`), `out/openstick-full_emmc.bin` (with `.sha256`) and `rootfs.tgz`.
+
 ## Customizations
 Edit [`scripts/setup.sh`](scripts/setup.sh) to add or remove packages. The script runs inside the arm64 `chroot`.
 
