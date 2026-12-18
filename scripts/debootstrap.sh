@@ -13,7 +13,7 @@ HOST_NAME=${HOST_NAME:-openstick-debian}
 # Set KERNEL_TAG (e.g. 0.04) to pin a release instead of taking the newest one.
 KERNEL_REPO=${KERNEL_REPO:-mrrdmr/linux-MSM8916}
 KERNEL_TAG=${KERNEL_TAG:-}
-KERNEL_FALLBACK_URL=${KERNEL_FALLBACK_URL:-https://github.com/mrrdmr/linux-MSM8916/releases/download/0.0.5/linux-image-7.3.9-msm8916_1_arm64.deb}
+KERNEL_FALLBACK_URL=${KERNEL_FALLBACK_URL:-https://github.com/mrrdmr/linux-msm8916/releases/download/0.0.7/linux-image-7.3.9-msm8916_2_arm64.deb}
 
 rm -rf "${CHROOT}"
 
