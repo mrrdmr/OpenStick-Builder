@@ -876,6 +876,7 @@ repair_network() {
 
     if [ "${LTE_MODE}" = "on" ] && ! ip -4 addr show wwan0 2>/dev/null | grep -q 'inet '; then
         echo "net: the LTE call is down, reconnecting" >&2
+        systemctl start ModemManager.service 2>/dev/null || true
         nmcli connection up lte 2>/dev/null || true
     fi
 }
@@ -997,6 +998,11 @@ apply_lte() {
             LTE_MODE="on"
             write_profiles
             save_config
+            # ModemManager is unloaded while LTE is off (see "off" below); the
+            # gsm connection needs it, so start it before asking NM to connect.
+            # The modem takes a few seconds to be re-probed; until then nmcli
+            # fails and the profile autoconnect starts the call when it appears.
+            systemctl start ModemManager.service 2>/dev/null || true
             if nmcli connection up lte; then
                 if [ -n "$MODEM_APN" ]; then
                     echo "LTE: ON (APN: ${MODEM_APN})"
@@ -1015,6 +1021,15 @@ apply_lte() {
             write_profiles
             nmcli connection down lte 2>/dev/null || true
             save_config
+            # With the call down ModemManager has nothing to do: it is the only
+            # QMI client, NetworkManager drops wwan0qmi0 when it goes away, and
+            # stopping it frees ~10 MiB (the modem itself stays powered; the
+            # A2 pin is kept up by udev). Nothing restarts it on D-Bus access
+            # (mmcli only reports "couldn't find the ModemManager process"),
+            # and net-ctl.service runs apply_lte at boot, so the stopped state
+            # survives a reboot as long as LTE_MODE is off in the config.
+            # Never stop it while the call is up: NM would lose the modem.
+            systemctl stop ModemManager.service 2>/dev/null || true
             echo "LTE: OFF"
             ;;
         *)
@@ -1072,7 +1087,11 @@ show_status() {
     echo "--- Modem (ModemManager) ---"
     MODEM=$(find_modem)
     if [ -z "$MODEM" ]; then
-        echo "  no modem listed (ModemManager still starting, or modem not found)"
+        if [ "${LTE_MODE}" = "off" ] && ! systemctl is-active --quiet ModemManager.service; then
+            echo "  ModemManager is stopped (LTE is off; 'net-ctl.sh lte on' starts it)"
+        else
+            echo "  no modem listed (ModemManager still starting, or modem not found)"
+        fi
     else
         echo "  state      : $(mm_value modem.generic.state -m "$MODEM")"
         echo "  operator   : $(mm_value modem.3gpp.operator-name -m "$MODEM")"
@@ -1104,6 +1123,7 @@ case "$1" in
         write_profiles
         ;;
     --boot)
+        mkdir -p "$RUN_DIR"
         run_step usb apply_usb "${USB_MODE}"
         run_step lte apply_lte "${LTE_MODE}"
         run_step wifi apply_wifi "${WIFI_MODE}"
@@ -1189,7 +1209,7 @@ chmod +x /usr/local/bin/net-ctl.sh
 cat << 'EOF' > /etc/systemd/system/net-ctl.service
 [Unit]
 Description=Unified Wi-Fi, USB and LTE Network Controller
-After=NetworkManager.service msm-firmware-loader.service rmtfs.service qrtr-ns.service network.target
+After=NetworkManager.service ModemManager.service msm-firmware-loader.service rmtfs.service qrtr-ns.service network.target
 Wants=NetworkManager.service rmtfs.service qrtr-ns.service
 
 [Service]

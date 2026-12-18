@@ -196,6 +196,8 @@ LTE is a *backup* uplink next to the station: `wlan0` has route metric 200 and `
 
 ModemManager is the only user of the modem's QMI port: some MSM8916 firmware only passes IP packets for a call whose WDS client was bound to the data port (`a2-mux-rmnet0`, raw-ip) before the call started. `qmicli` cannot combine that binding with `--wds-start-network` in one process, so a call made with qmicli comes up and passes no data.
 
+`net-ctl.sh lte off` also stops ModemManager, which has nothing to do while the call is down: that frees about 10 MiB, NetworkManager drops `wwan0qmi0`, and the modem itself stays powered. Nothing starts it on D-Bus access (`mmcli` only says it cannot find the process). `net-ctl.sh lte on` starts it again; the stopped state follows `LTE_MODE` across a reboot (`net-ctl.service` applies it after `ModemManager.service`).
+
 The distro `modemmanager` package provides the data files (udev rules, D-Bus policy, `mmcli`, the unit). Its daemon is replaced by [`scripts/build_modemmanager.sh`](scripts/build_modemmanager.sh):
 
 - the release is the newest one with an even minor version in the Debian source pool (odd minors such as 1.25.x are development snapshots; set `MM_VERSION` to pin one), checked against the sha256 in its Debian `.dsc`
