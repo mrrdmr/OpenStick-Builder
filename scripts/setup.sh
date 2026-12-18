@@ -51,6 +51,7 @@ apt-get install -qqy --no-install-recommends \
     locales \
     modemmanager \
     network-manager \
+    openssh-sftp-server \
     procps \
     qrtr-tools \
     rmtfs \
