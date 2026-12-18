@@ -161,7 +161,10 @@ chroot "${CHROOT}" ${QEMU} /sbin/depmod -a "${KERNEL_VER}"
 mkdir -p "${CHROOT}/lib/firmware/msm-firmware-loader"
 
 # Update fstab
-printf "PARTUUID=80780b1d-0fe1-27d3-23e4-9244e62f8c46\t/boot\text2\tdefaults\t0 2\n" > "${CHROOT}/etc/fstab"
+cat << 'EOF' > "${CHROOT}/etc/fstab"
+PARTUUID=a7ab80e8-e9d1-e8cd-f157-93f69b1d141e  /      ext4  defaults,noatime,lazytime,commit=60,errors=remount-ro  0 1
+PARTUUID=80780b1d-0fe1-27d3-23e4-9244e62f8c46  /boot  ext2  defaults,noatime                                       0 2
+EOF
 
 # Remove static QEMU binary before archiving rootfs
 rm -f "${CHROOT}/usr/bin/qemu-aarch64-static"

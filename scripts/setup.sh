@@ -1275,6 +1275,35 @@ EOF
 
 systemctl enable zram-swap.service
 
+# Resize the root filesystem to its partition once, on the first boot.
+#
+# The fastboot images leave the root filesystem at the size of rootfs.raw
+# (1.5 GiB) inside a partition that lk2nd extends to the end of the eMMC, so
+# the rest of the partition is unused until the filesystem is grown. The
+# root partition is mounted at that point; resize2fs performs an online
+# resize, which ext4 supports while mounted. On an image whose filesystem
+# already fills the partition (the full eMMC image) resize2fs reports
+# "Nothing to do". ConditionFirstBoot makes systemd run the unit only while
+# /etc/machine-id is being created, i.e. on the first boot after flashing.
+cat << 'EOF' > /etc/systemd/system/rootfs-resize.service
+[Unit]
+Description=Resize the root filesystem to its partition (first boot)
+ConditionFirstBoot=yes
+After=local-fs.target
+Before=systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/resize2fs /dev/disk/by-partlabel/rootfs
+StandardOutput=journal+console
+
+[Install]
+WantedBy=local-fs.target
+EOF
+
+systemctl enable rootfs-resize.service
+
 mkdir -p /etc/sysctl.d
 cat << 'EOF' > /etc/sysctl.d/99-net-ctl.conf
 net.ipv4.ip_forward=1
