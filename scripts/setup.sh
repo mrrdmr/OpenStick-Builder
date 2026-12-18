@@ -82,6 +82,8 @@ apt-get autoremove -qqy
 apt-get clean
 rm -rf /var/lib/apt/lists/* /var/cache/debconf/*-old /usr/share/doc/* /usr/share/man/* /usr/share/info/*
 
+update-locale LC_TIME=C.UTF-8
+
 # Disable background maintenance timers that cause CPU/RAM spikes and eMMC wear
 systemctl disable apt-daily.timer apt-daily-upgrade.timer man-db.timer e2scrub_all.timer 2>/dev/null || true
 
