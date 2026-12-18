@@ -1,7 +1,7 @@
 # OpenStick Image Builder
 Image builder for MSM8916 based 4G modem dongles
 
-The kernel, modules and device trees are not built here: they come from the `linux-image` **deb** package of the [linux-MSM8916](https://github.com/mrrdmr/linux-MSM8916/releases) releases. The newest release that ships a kernel deb is used; set `KERNEL_TAG` (e.g. `0.02`) in `scripts/debootstrap.sh` to pin one.
+The kernel, modules and device trees are not built here: they come from the `linux-image` **deb** package of the [linux-MSM8916](https://github.com/mrrdmr/linux-MSM8916/releases) releases. The newest release that ships a kernel deb is used; set `KERNEL_TAG` (e.g. `0.0.7`) in `scripts/debootstrap.sh` to pin one.
 
 ## Build Instructions
 
