@@ -1318,13 +1318,15 @@ vm.dirty_ratio=10
 EOF
 
 # ==============================================================================
-# 8. Enable TCP BBR congestion control (without sch_fq)
+# 8. Enable TCP BBR congestion control
 # ==============================================================================
 mkdir -p /etc/modules-load.d
 cat << 'EOF' > /etc/modules-load.d/bbr.conf
 tcp_bbr
+sch_fq
 EOF
 
 cat << 'EOF' > /etc/sysctl.d/99-bbr.conf
+net.core.default_qdisc=fq
 net.ipv4.tcp_congestion_control=bbr
 EOF
