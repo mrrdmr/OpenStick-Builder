@@ -3,32 +3,7 @@ Image builder for MSM8916 based 4G modem dongles
 
 The kernel, modules and device trees are not built here: they come from the `linux-image` **deb** package of the [linux-MSM8916](https://github.com/mrrdmr/linux-MSM8916/releases) releases. The newest release that ships a kernel deb is used; set `KERNEL_TAG` (e.g. `0.02`) in `scripts/debootstrap.sh` to pin one.
 
-> [!NOTE]
-> This branch generates a `debian` image, use the [alpine branch](https://github.com/kinsamanka/OpenStick-Builder/tree/alpine) for an `alpine` image.
-
 ## Build Instructions
-### Build locally
-Tested on **Ubuntu 22.04** and on the GitHub Actions `ubuntu-latest` runner.
-
-```shell
-git clone --recurse-submodules https://github.com/mrrdmr/OpenStick-Builder.git
-cd OpenStick-Builder/
-sudo ./build.sh
-```
-
-`build.sh` runs the steps below in this order; each one can be run by hand:
-
-| step | what it does |
-| --- | --- |
-| `sudo scripts/install_deps.sh` | build dependencies of the host |
-| `sudo scripts/build_hyp_aboot.sh` | hyp and lk2nd. lk2nd reads `extlinux.conf`, like u-boot. Built for the default board (**UFI001C**); other boards need the matching `LK2ND_COMPATIBLE` (see the script) |
-| `sudo scripts/extract_fw.sh` | extracts the bootloader firmware and creates a partition table that uses the whole eMMC |
-| `sudo scripts/debootstrap.sh` | creates the arm64 rootfs with debootstrap, runs `scripts/setup.sh` in it and installs the kernel deb |
-| `sudo scripts/build_modemmanager.sh` | builds the patched ModemManager (see [LTE](#lte)) |
-| `sudo scripts/build_gt.sh` | builds gadget-tool (`gt`) |
-| `sudo scripts/build_images.sh` | packs the rootfs into `rootfs.tgz` and builds the images |
-
-The image files end up in `files/`.
 
 ### On the cloud using GitHub Actions
 1. Fork this repo
@@ -37,7 +12,7 @@ The image files end up in `files/`.
    | artifact | contents |
    | --- | --- |
    | `openstick-debian` | `boot.bin`, `rootfs.bin` (sparse fastboot images), `gpt_both0.bin`, the bootloader images |
-   | `openstick-full-emmc` | `openstick-full_emmc.bin` and its `.sha256` (see [one-shot flash](#alternative-one-shot-flash-of-a-full-emmc-image)) |
+   | `openstick-full-emmc` | `openstick-full_emmc.bin` (see [one-shot flash](#alternative-one-shot-flash-of-a-full-emmc-image)) |
    | `modemmanager-deb` | `modemmanager-openstick_<version>_arm64.deb` |
    
 ## Customizations
@@ -280,11 +255,6 @@ sed -i 's/thwc-ufi001c/<BOARD>/' /boot/extlinux/extlinux.conf
 All of them are in the `compatible` of their devicetree followed by `qcom,msm8916`. A different device tree is not the whole story: board specific bootloader features (the recovery button, for example) need an `aboot.mbn` built with the matching `LK2ND_COMPATIBLE` in `scripts/build_hyp_aboot.sh`.
 
 ### Maintenance
-- Maximize the `rootfs` partition:
-
-  ```shell
-  sudo resize2fs /dev/disk/by-partlabel/rootfs
-  ```
 
 - Update the kernel with the deb from the [releases](https://github.com/mrrdmr/linux-MSM8916/releases) page:
 
@@ -293,4 +263,4 @@ All of them are in the `compatible` of their devicetree followed by `qcom,msm891
   sudo dpkg -i linux-image-<version>-msm8916_<debversion>_arm64.deb
   ```
 
-  `<tag>` is the release tag and `<version>` the kernel version, e.g. `0.02` and `7.3.8`. The package installs `/boot/vmlinuz`, picks the devicetree matching the running board from `/proc/device-tree/compatible`, rewrites `/boot/extlinux/extlinux.conf` and runs `depmod`. The previous kernel stays available as `/boot/vmlinuz-<old-version>` for rollback.
+  `<tag>` is the release tag and `<version>` the kernel version, e.g. `0.07` and `7.3.9`. The package installs `/boot/vmlinuz`, picks the devicetree matching the running board from `/proc/device-tree/compatible`, rewrites `/boot/extlinux/extlinux.conf` and runs `depmod`. The previous kernel stays available as `/boot/vmlinuz-<old-version>` for rollback.
