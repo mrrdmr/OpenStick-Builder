@@ -263,4 +263,4 @@ All of them are in the `compatible` of their devicetree followed by `qcom,msm891
   sudo dpkg -i linux-image-<version>-msm8916_<debversion>_arm64.deb
   ```
 
-  `<tag>` is the release tag and `<version>` the kernel version, e.g. `0.07` and `7.3.9`. The package installs `/boot/vmlinuz`, picks the devicetree matching the running board from `/proc/device-tree/compatible`, rewrites `/boot/extlinux/extlinux.conf` and runs `depmod`. The previous kernel stays available as `/boot/vmlinuz-<old-version>` for rollback.
+  `<tag>` is the release tag and `<version>` the kernel version, e.g. `0.0.7` and `7.3.9`. The package installs `/boot/vmlinuz`, picks the devicetree matching the running board from `/proc/device-tree/compatible`, rewrites `/boot/extlinux/extlinux.conf` and runs `depmod`. The previous kernel stays available as `/boot/vmlinuz-<old-version>` for rollback.
