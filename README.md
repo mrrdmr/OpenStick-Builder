@@ -22,7 +22,7 @@ On a Debian/Ubuntu host, as root — `install_deps.sh` installs the build packag
 sudo ./build.sh
 ```
 
-`build.sh` runs the same steps as the workflow. `AWG_TOOLS=0 sudo ./build.sh` skips the AmneziaWG tools, `AWGT_VERSION=<tag>` pins their release instead of the newest one. The outputs are the same as the workflow artifacts: `files/` (fastboot images `boot.bin`, `rootfs.bin`, `gpt_both0.bin`, bootloader images), `debs/` (`modemmanager-openstick`, `amneziawg-tools`), `out/openstick-full_emmc.bin` (with `.sha256`) and `rootfs.tgz`.
+`build.sh` runs the same steps as the workflow. The outputs are the same as the workflow artifacts: `files/` (fastboot images `boot.bin`, `rootfs.bin`, `gpt_both0.bin`, bootloader images), `debs/` `modemmanager-openstick`, `out/openstick-full_emmc.bin` (with `.sha256`) and `rootfs.tgz`.
 
 ## Customizations
 Edit [`scripts/setup.sh`](scripts/setup.sh) to add or remove packages. The script runs inside the arm64 `chroot`.
