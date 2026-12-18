@@ -1283,12 +1283,14 @@ systemctl enable zram-swap.service
 # root partition is mounted at that point; resize2fs performs an online
 # resize, which ext4 supports while mounted. On an image whose filesystem
 # already fills the partition (the full eMMC image) resize2fs reports
-# "Nothing to do". ConditionFirstBoot makes systemd run the unit only while
-# /etc/machine-id is being created, i.e. on the first boot after flashing.
+# "Nothing to do". Run it once, gated by a marker file that ExecStartPost
+# creates: ConditionFirstBoot cannot be used because the image already has
+# /etc/machine-id (systemd-machine-id-setup runs while the package is
+# installed in the chroot), so that condition is never met.
 cat << 'EOF' > /etc/systemd/system/rootfs-resize.service
 [Unit]
 Description=Resize the root filesystem to its partition (first boot)
-ConditionFirstBoot=yes
+ConditionPathExists=!/var/lib/rootfs-resized
 After=local-fs.target
 Before=systemd-user-sessions.service
 
@@ -1296,6 +1298,7 @@ Before=systemd-user-sessions.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/sbin/resize2fs /dev/disk/by-partlabel/rootfs
+ExecStartPost=/usr/bin/touch /var/lib/rootfs-resized
 StandardOutput=journal+console
 
 [Install]
