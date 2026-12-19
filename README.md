@@ -263,7 +263,14 @@ sed -i 's/thwc-ufi001c/<BOARD>/' /boot/extlinux/extlinux.conf
 | `msm8916-generic-mifib-v12` | `mifib-v12,generic` |
 | `msm8916-generic-mifid` | `mifid,generic` |
 
-All of them are in the `compatible` of their devicetree followed by `qcom,msm8916`. A different device tree is not the whole story: board specific bootloader features (the recovery button, for example) need an `aboot.mbn` built with the matching `LK2ND_COMPATIBLE` in `scripts/build_hyp_aboot.sh`.
+All of them are in the compatible property of their devicetree followed by qcom,msm8916. A different device tree is not the whole story: board-specific bootloader features (such as the recovery/EDL button mapped to KEY_HOME on GPIO 37, or reset/WPS buttons) need an aboot.mbn (specifically lk1st) built with the matching LK2ND_COMPATIBLE and LK2ND_BUNDLE_DTB="msm8916-512mb-mtp.dtb" in scripts/build_hyp_aboot.sh.
+Because boards like the UFI-001B/C, UFI003, and MF601 share an identical cmdline (mdss_mdp.panel=1:spi:0:qcom,mdss_spi_st7735s_128128_cmd), lk2nd cannot automatically tell them apart and falls back to a generic zhihe,various profile. Additionally, on some models (like the uz801 v3.0), the stock aboot firmware is incompatible with qhypstub and tz firmware from db410c. Therefore, flashing a board-specific lk1st build is required to force the correct compatible string and enable automatic kernel DTB selection (lk2nd,dtb-files):
+
+• thwc,ufi001c (UFI-001C/B) — loads msm8916-thwc-ufi001c, configures GPIO 37 (ACTIVE_LOW) for recovery/EDL.
+
+• yiming,uz801-v3 (UZ801 v3.0) — loads msm8916-yiming-uz801v3 (matches st7735s or jdi_1080p panel cmdline).
+
+• xiaoxun,jz0145-v33 (JZ0145 v33) — loads msm8916-xiaoxun-jz0145-v33 (matches st7796s_320p panel cmdline), configures GPIO 37 (ACTIVE_LOW) for recovery/EDL.
 
 ### Maintenance
 
