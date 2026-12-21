@@ -209,6 +209,8 @@ The `.deb` is published as the `modemmanager-deb` artifact, for installing on a 
 
 The udev rule `/etc/udev/rules.d/50-bam-dmux-a2.rules` pins `power/control=on` on `4080000.remoteproc:bam-dmux`. Without it the driver suspends one second after the last TX, `bam_dmux_pm_quiesce()` disarms the RX ring, and the PC line on this board never asserts again: `dmesg` repeats `RX watchdog: quiesced (rx=held, ring disarmed)` and the interface cannot receive at all. The rule is the same `pm_runtime_forbid()` that `qcom,a2-pin` performs on boards whose DT sets it (`uf896`, `ufi003` do; `thwc,ufi001c` does not).
 
+`ssreqd` (a single-file C daemon using raw `AF_QIPCRTR`) provides the QMI SSREQ service (`0x35`, instance `0x10`, v1) early at boot (`DefaultDependencies=no`, before `sysinit.target`). It handles graceful modem restart requests (`0x22` via `4080000.remoteproc` sysfs) as well as shutdown/reboot (`0x20`/`0x21`), preventing the stock firmware's 5 s timeout crash (`ERR_FATAL("THIS IS INTENTIONAL RESET, NO RAMDUMP EXPECTED")`) when LTE is enabled.
+
 ### Troubleshooting
 - **The AP stays "enabled" but nobody can join or pass traffic** (wedged Wi-Fi firmware). hostapd says `AP-ENABLED`, `iw` reports `type AP`, the SSID may still be visible. The kernel log is the only place that shows it:
 
