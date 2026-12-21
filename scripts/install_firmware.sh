@@ -1,7 +1,9 @@
 #!/bin/sh -e
 # Install the OpenStick firmware package into the rootfs chroot:
-#   firmware-msm8916-openstick — Venus video codec firmware and the WCNSS WLAN
-#   NV calibration (https://github.com/mrrdmr/linux-MSM8916 releases).
+#   firmware-msm8916-openstick — Venus video codec firmware
+#   (https://github.com/mrrdmr/linux-MSM8916 releases).  The WCNSS WLAN NV
+#   calibration is not part of the package: msm-firmware-loader links the
+#   board's own copy from the persist partition.
 #
 # The package is installed with dpkg inside the chroot, so dpkg's database
 # records it and a later firmware update on the device is a plain
@@ -55,8 +57,7 @@ rm -f "${CHROOT}/tmp/${FIRMWARE_DEB}" "/tmp/${FIRMWARE_DEB}"
 
 chroot "${CHROOT}" ${QEMU} /usr/bin/dpkg-query -W -f='${Package} ${Version} ${Status}\n' firmware-msm8916-openstick
 for f in usr/lib/firmware/qcom/venus-1.8/venus.mbn \
-         usr/lib/firmware/qcom/venus-1.8/venus.mdt \
-         usr/lib/firmware/wlan/prima/WCNSS_qcom_wlan_nv.bin; do
+         usr/lib/firmware/qcom/venus-1.8/venus.mdt; do
     [ -s "${CHROOT}/${f}" ] || { echo "install_firmware: ${f} missing after install" >&2; exit 1; }
 done
-echo "install_firmware: Venus + WCNSS NV firmware installed"
+echo "install_firmware: Venus firmware installed (WLAN NV comes from persist via msm-firmware-loader)"

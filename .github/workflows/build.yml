@@ -40,7 +40,7 @@ jobs:
       - name: Build ModemManager (patched for the UFI001C modem)
         run: sudo sh -e scripts/build_modemmanager.sh
 
-      - name: Install firmware (Venus + WCNSS NV)
+      - name: Install firmware (Venus)
         run: sudo sh -e scripts/install_firmware.sh
 
       - name: Build AmneziaWG tools (awg, awg-quick)
