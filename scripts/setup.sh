@@ -1274,6 +1274,13 @@ After=net-ctl.service NetworkManager.service
 
 [Service]
 Type=oneshot
+# The recovery starts hostapd with "-B" from inside this unit.  With the default
+# KillMode=control-group systemd terminates every process left in the unit cgroup
+# as soon as the oneshot exits, so the freshly started hostapd got SIGTERM right
+# away: after one recovery the AP stayed down until the next one (5 minutes
+# later, cooldown), and after three the watchdog gave up with "reboot
+# recommended" (observed on the stick 2026-12-21).  Kill only the main process.
+KillMode=process
 ExecStart=/usr/local/bin/net-ctl.sh watchdog
 EOF
 
