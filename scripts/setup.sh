@@ -884,12 +884,19 @@ repair_network() {
 }
 
 # The wcn36xx firmware can stop passing frames while hostapd still reports
-# AP-ENABLED: the SSID stops being usable, and the kernel log shows key/BSS
-# failures.  Only those failures are a signal - "BSS or STA with addr ... not
-# found" appears in a perfectly healthy state too (it spammed every 20 s for a
-# client that was associated and passing traffic), so it must not trigger a
-# recovery.
-FW_WEDGED_RE='Failed to flush hardware tx queues|hal_remove_stakey response failed|hal_delete_bss .*failed|Too many open files in system'
+# AP-ENABLED: the SSID stops being usable, and the kernel log shows failures.
+# Only those failures are a signal, and some look like failures but are not:
+#   - "BSS or STA with addr ... not found" appears in a perfectly healthy state
+#     too (it spammed every 20 s for a client that was associated and passing
+#     traffic);
+#   - "hal_remove_stakey response failed err=5" is answered by the firmware on
+#     EVERY normal AP client disconnect (pairwise key removal, traced on the
+#     stick 2026-12-21); the following DELETE_STA succeeds and the same client
+#     re-associates and passes traffic, so the firmware is not wedged;
+#   - "hal_delete_bss ... failed err=16" appears whenever hostapd stops.
+# The last two made the watchdog reload the driver (and kick every client) each
+# time a phone with a rotating MAC left the AP.
+FW_WEDGED_RE='Failed to flush hardware tx queues|Too many open files in system'
 
 firmware_wedged() {
     # The window starts after the last recovery, not five minutes back: reloading
