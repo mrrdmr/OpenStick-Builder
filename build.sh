@@ -41,5 +41,8 @@ fi
 printf '\nBuild gadget-tools\n\n'
 scripts/build_gt.sh
 
+printf '\nBuild ssreqd (QMI SSREQ server)\n\n'
+scripts/build_ssreqd.sh
+
 printf '\nCreate images\n\n'
 scripts/build_images.sh

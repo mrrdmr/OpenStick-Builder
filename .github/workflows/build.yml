@@ -54,6 +54,9 @@ jobs:
       - name: Build gadget-tool
         run: sudo sh -e scripts/build_gt.sh
 
+      - name: Build ssreqd (QMI SSREQ server for the modem)
+        run: sudo sh -e scripts/build_ssreqd.sh
+
       - name: Create images
         run: sudo sh -e scripts/build_images.sh
 

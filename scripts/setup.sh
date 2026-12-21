@@ -1307,6 +1307,31 @@ EOF
 systemctl enable net-ctl.service
 systemctl enable net-wifi-watchdog.timer
 
+# The stock modem firmware asks the APSS for a graceful modem restart through
+# the SSREQ QMI service (0x35/0x10); without a server it does
+# ERR_FATAL("THIS IS INTENTIONAL RESET") after a 5 s timeout and the modem only
+# comes back via crash recovery.  ssreqd (built by scripts/build_ssreqd.sh)
+# answers the request and restarts the modem itself.  It must be up before the
+# mpss boots, hence DefaultDependencies=no + sysinit.target.
+cat << 'EOF' > /etc/systemd/system/ssreqd.service
+[Unit]
+Description=QMI SSREQ (subsystem_request) server for the modem
+Documentation=https://github.com/mrrdmr/OpenStick-Builder
+DefaultDependencies=no
+After=systemd-journald.socket
+Before=sysinit.target
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/ssreqd
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=sysinit.target
+EOF
+systemctl enable ssreqd.service
+
 # ==============================================================================
 # 7. Fast compressed swap in RAM (zram0: 100% RAM, lz4 via sysfs)
 # ==============================================================================
