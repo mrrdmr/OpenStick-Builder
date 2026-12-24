@@ -934,6 +934,18 @@ watchdog() {
     [ -n "$REASON" ] || { firmware_wedged && REASON="the firmware stopped passing frames"; }
 
     if [ -z "$REASON" ]; then
+        # NetworkManager re-takes br0 whenever its lan-bridge activation completes,
+        # which happens asynchronously: during boot it lands after the boot step
+        # has started the AP, and the AP interface silently drops out of the
+        # bridge - the SSID stays visible, but Wi-Fi clients are no longer in the
+        # LAN and get no DHCP lease. The NM drop-in cannot catch this at boot (it
+        # checks boot-ok only 5 s after NM started, long before the boot step
+        # touches that marker), so re-attach the port here: one rtnetlink call,
+        # no driver reload, and it does not count as a recovery - the AP is back
+        # in the LAN at most one minute after the cause.
+        if [ "$WIFI_MODE" != "sta" ]; then
+            ensure_ap_bridged
+        fi
         # Forget the failure history only after an hour of stable work: wiping it
         # on every healthy run (the AP looks fine between wedges - only the log
         # shows the failure) let a firmware that dies every minute be reloaded
