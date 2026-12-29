@@ -274,9 +274,6 @@ net-ctl.sh - Wi-Fi, USB & LTE control
   repair                     re-assert the saved setup after a NetworkManager restart
   watchdog                   (timer) restart Wi-Fi if the firmware stopped passing frames
   status | help
-
-The LAN is the bridge br0 (192.168.5.1/24): usb0 and the AP are its ports, so
-USB and Wi-Fi clients get addresses from the same DHCP server.
 HELP
 }
 
