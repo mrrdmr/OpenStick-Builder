@@ -211,6 +211,9 @@ The udev rule `/etc/udev/rules.d/50-bam-dmux-a2.rules` pins `power/control=on` o
 
 `ssreqd` (a single-file C daemon using raw `AF_QIPCRTR`) provides the QMI SSREQ service (`0x35`, instance `0x10`, v1) early at boot (`DefaultDependencies=no`, before `sysinit.target`). It handles graceful modem restart requests (`0x22` via `4080000.remoteproc` sysfs) as well as shutdown/reboot (`0x20`/`0x21`), preventing the stock firmware's 5 s timeout crash (`ERR_FATAL("THIS IS INTENTIONAL RESET, NO RAMDUMP EXPECTED")`) when LTE is enabled.
 
+### Web UI
+The image optionally ships `net-web`, a small self-contained static web server that wraps `net-ctl.sh` at `http://192.168.5.1/`: status, Wi-Fi/USB/LTE modes, AP and uplink credentials, APN and repair, with the command output shown live. It listens on the LAN bridge address only (`br0`), so the uplink interfaces never see it. There is no login: the LAN already has ssh with a passwordless sudo account, and the page can do exactly what `net-ctl.sh` can. The forms are prefilled from `/etc/net-ctl.conf`, passwords included. Skip it with `NET_WEB=0 ./build.sh` or the `net_web=false` workflow input.
+
 ### Troubleshooting
 - **The AP stays "enabled" but nobody can join or pass traffic** (wedged Wi-Fi firmware). hostapd says `AP-ENABLED`, `iw` reports `type AP`, the SSID may still be visible. The kernel log is the only place that shows it:
 
