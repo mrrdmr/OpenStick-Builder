@@ -16,6 +16,7 @@ WIFI_CHANNEL="6"              # Default Wi-Fi AP channel (1-11)
 
 STA_SSID="Home-WiFi"          # Upstream router SSID (for sta / ap+sta modes)
 STA_PASS="HomePassword"       # Upstream router password
+STA_BSSID=""               # Optional: pin station to one AP BSSID (empty = NM picks)
 DEFAULT_WIFI_MODE="ap"        # Default Wi-Fi mode on first boot: ap | sta | ap+sta | off
 
 # ==============================================================================
@@ -164,6 +165,7 @@ WIFI_PASS='${WIFI_PASS}'
 WIFI_CHANNEL='${WIFI_CHANNEL}'
 STA_SSID='${STA_SSID}'
 STA_PASS='${STA_PASS}'
+STA_BSSID='${STA_BSSID}'
 USB_MODE='${DEFAULT_USB_MODE}'
 LTE_MODE='${DEFAULT_LTE_MODE}'
 MODEM_APN='${MODEM_APN}'
@@ -249,6 +251,8 @@ WIFI_PASS="12345678"
 WIFI_CHANNEL="6"
 STA_SSID="Home-WiFi"
 STA_PASS="HomePassword"
+# Optional: pin the station to one AP BSSID (empty = NetworkManager picks).
+STA_BSSID=""
 USB_MODE="lan"
 LTE_MODE="on"
 # Empty = let the network choose the APN. Some operators answer that request
@@ -288,6 +292,7 @@ save_config() {
         printf 'WIFI_CHANNEL=%s\n' "$(quote_sh "$WIFI_CHANNEL")"
         printf 'STA_SSID=%s\n' "$(quote_sh "$STA_SSID")"
         printf 'STA_PASS=%s\n' "$(quote_sh "$STA_PASS")"
+        printf 'STA_BSSID=%s\n' "$(quote_sh "$STA_BSSID")"
         printf 'USB_MODE=%s\n' "$(quote_sh "$USB_MODE")"
         printf 'LTE_MODE=%s\n' "$(quote_sh "$LTE_MODE")"
         printf 'MODEM_APN=%s\n' "$(quote_sh "$MODEM_APN")"
@@ -410,6 +415,7 @@ autoconnect=false
 [wifi]
 mode=infrastructure
 ssid=${STA_SSID}
+${STA_BSSID:+bssid=${STA_BSSID}}
 
 [wifi-security]
 key-mgmt=wpa-psk
