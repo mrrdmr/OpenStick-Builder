@@ -268,6 +268,7 @@ net-ctl.sh - Wi-Fi, USB & LTE control
   wifi <ap|sta|ap+sta|off>   (ap/ap+sta: access point via hostapd, bridged)
   set-ap <ssid> <pass> [ch]
   set-sta <ssid> <pass>
+  set-sta-bssid <bssid|->    pin the station to one AP BSSID (- clears; default: any)
   usb <lan|wan>
   lte <on|off>
   set-apn [apn|auto]
@@ -277,6 +278,10 @@ net-ctl.sh - Wi-Fi, USB & LTE control
 
 The LAN is the bridge br0 (192.168.5.1/24): usb0 and the AP are its ports, so
 USB and Wi-Fi clients get addresses from the same DHCP server.
+
+The station can be pinned to one access point (STA_BSSID=<bssid> in
+/etc/net-ctl.conf, or set-sta-bssid <bssid>): useful when several APs share
+the same SSID. Empty BSSID lets NetworkManager pick the strongest one.
 HELP
 }
 
@@ -1348,6 +1353,25 @@ case "$1" in
         else
             write_profiles
         fi
+        ;;
+    set-sta-bssid)
+        [ -n "$2" ] || { print_help >&2; exit 1; }
+        if [ "$2" = "-" ] || [ "$2" = "any" ]; then
+            STA_BSSID=""
+        else
+            case "$2" in
+                [0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]) ;;
+                *) echo "net-ctl.sh: bad BSSID (want aa:bb:cc:dd:ee:ff or -): $2" >&2; exit 1 ;;
+            esac
+            STA_BSSID="$2"
+        fi
+        save_config
+        if [ "$WIFI_MODE" = "sta" ] || [ "$WIFI_MODE" = "ap+sta" ]; then
+            apply_wifi "$WIFI_MODE"
+        else
+            write_profiles
+        fi
+        echo "Wi-Fi: STA BSSID ${STA_BSSID:-any}"
         ;;
     usb)
         [ -n "$2" ] || { print_help >&2; exit 1; }
