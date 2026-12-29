@@ -1,0 +1,15 @@
+[Unit]
+Description=net-ctl web UI (LAN bridge only)
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/net-web
+Restart=on-failure
+RestartSec=5
+# The LAN bridge address is the only place the UI listens on: usb-wan and the
+# LTE uplink must never see it. net-web resolves br0 itself and waits for it.
+
+[Install]
+WantedBy=multi-user.target

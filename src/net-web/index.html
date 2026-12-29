@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenStick — net-ctl</title>
+<style>
+:root{
+  --bg:#101418; --card:#1a2027; --line:#2a333d; --txt:#dde4ec;
+  --dim:#8b98a5; --acc:#4da3ff; --ok:#39c98e; --warn:#ffb054; --err:#ff6a6a;
+}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--txt)}
+.wrap{max-width:720px;margin:0 auto;padding:14px}
+h1{font-size:19px;margin:4px 0 14px;display:flex;align-items:center;gap:10px}
+h1 .dot{width:10px;height:10px;border-radius:50%;background:var(--dim)}
+h1 .dot.on{background:var(--ok)}
+h1 .dot.busy{background:var(--warn);animation:pulse 1s infinite alternate}
+@keyframes pulse{to{opacity:.4}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+.card h2{font-size:15px;margin:0 0 10px;color:var(--acc);text-transform:uppercase;letter-spacing:.5px}
+pre{background:#0c0f13;border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto;
+    font:12.5px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word;margin:0}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0}
+button{background:#242e39;color:var(--txt);border:1px solid var(--line);border-radius:8px;
+  padding:8px 14px;font-size:14px;cursor:pointer}
+button:hover{border-color:var(--acc)}
+button:disabled{opacity:.45;cursor:default}
+button.primary{background:var(--acc);border-color:var(--acc);color:#08131f;font-weight:600}
+button.danger{border-color:#7a3b3b;color:var(--err)}
+label{display:block;font-size:13px;color:var(--dim);margin:8px 0 3px}
+input,select{width:100%;background:#0c0f13;color:var(--txt);border:1px solid var(--line);
+  border-radius:8px;padding:8px 10px;font-size:14px}
+input:focus,select:focus{outline:none;border-color:var(--acc)}
+.modebtn.sel{border-color:var(--acc);color:var(--acc);font-weight:600}
+.hint{font-size:12.5px;color:var(--dim);margin:8px 0 0}
+.err{color:var(--err);min-height:18px;font-size:13px;margin-top:6px}
+.sep{border:0;border-top:1px solid var(--line);margin:12px 0}
+.badge{font-size:11px;color:var(--dim)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1><span class="dot" id="dot"></span>OpenStick · net-ctl <span class="badge" id="uptodate"></span></h1>
+
+<div class="card">
+  <h2>Status</h2>
+  <div class="row">
+    <button id="btn-refresh" class="primary">Refresh</button>
+    <label style="margin:auto 0 auto 10px"><input type="checkbox" id="auto" checked> auto-refresh (15 s)</label>
+  </div>
+  <pre id="status" style="min-height:120px">loading…</pre>
+</div>
+
+<div class="card">
+  <h2>Wi-Fi</h2>
+  <div class="row" id="modes">
+    <button data-mode="ap">AP</button>
+    <button data-mode="ap+sta">AP+STA</button>
+    <button data-mode="sta">STA</button>
+    <button data-mode="off" class="danger">Turn off</button>
+  </div>
+  <div class="hint">Changing the mode restarts Wi-Fi (~30–60 s): driver reload, AP clients will reconnect.</div>
+  <hr class="sep">
+  <label>Access point SSID</label><input id="ap-ssid" maxlength="32" placeholder="OpenStick">
+  <label>AP password (min. 8 characters)</label><input id="ap-pass" type="password" maxlength="63">
+  <label>Channel (AP mode only; in AP+STA the channel follows the STA)</label><input id="ap-ch" inputmode="numeric" maxlength="3" placeholder="6">
+  <div class="row"><button id="btn-setap" class="primary">Apply AP settings</button></div>
+  <hr class="sep">
+  <label>Home network SSID (uplink for STA / AP+STA)</label><input id="sta-ssid" maxlength="32" placeholder="Home-WiFi">
+  <label>Home network password</label><input id="sta-pass" type="password" maxlength="63">
+  <div class="row"><button id="btn-setsta" class="primary">Apply STA settings</button></div>
+  <div class="err" id="err-wifi"></div>
+</div>
+
+<div class="card">
+  <h2>LTE</h2>
+  <div class="row">
+    <button data-lte="on">Turn on</button>
+    <button data-lte="off" class="danger">Turn off</button>
+  </div>
+  <label>APN (empty = auto)</label><input id="apn" maxlength="63" placeholder="internet">
+  <div class="row"><button id="btn-apn" class="primary">Save APN</button></div>
+  <div class="hint">Changing the APN while LTE is on restarts the call (lte off → lte on).</div>
+  <div class="err" id="err-lte"></div>
+</div>
+
+<div class="card">
+  <h2>USB</h2>
+  <div class="row">
+    <button data-usb="lan">LAN (usb0 is a bridge port)</button>
+    <button data-usb="wan">WAN (usb0 is the uplink)</button>
+  </div>
+  <div class="err" id="err-usb"></div>
+</div>
+
+<div class="card">
+  <h2>Maintenance</h2>
+  <div class="row"><button id="btn-repair">Repair (re-assert the setup after a NetworkManager restart)</button></div>
+</div>
+
+<div class="card">
+  <h2>Running action</h2>
+  <pre id="job" style="min-height:40px">— no action running —</pre>
+</div>
+</div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+let busy = false, pollTimer = null;
+
+function setBusy(b){
+  busy = b;
+  document.querySelectorAll('button').forEach(el => el.disabled = b);
+  $('dot').className = 'dot ' + (b ? 'busy' : 'on');
+  $('uptodate').textContent = b ? 'running command…' : '';
+}
+function showErr(id, msg){ $(id).textContent = msg || ''; }
+
+async function loadStatus(quiet){
+  try{
+    const r = await fetch('/api/status');
+    const t = await r.text();
+    $('status').textContent = t;
+    if(!quiet) markCurrentMode(t);
+    showErr('err-wifi',''); showErr('err-usb',''); showErr('err-lte','');
+  }catch(e){
+    $('status').textContent = 'status request failed: ' + e;
+  }
+}
+
+/* highlight the buttons matching the first status line */
+function markCurrentMode(txt){
+  const m = txt.match(/^Wi-Fi mode\s*:\s*(\S+)/m);
+  document.querySelectorAll('#modes button').forEach(b =>
+    b.classList.toggle('sel', m && b.dataset.mode === m[1]));
+  const u = txt.match(/^USB mode\s*:\s*(\S+)/m);
+  document.querySelectorAll('[data-usb]').forEach(b =>
+    b.classList.toggle('sel', u && b.dataset.usb === u[1]));
+  const l = txt.match(/^LTE mode\s*:\s*(\S+)/m);
+  document.querySelectorAll('[data-lte]').forEach(b =>
+    b.classList.toggle('sel', l && b.dataset.lte === l[1]));
+  if(!busy) $('dot').className = 'dot on';
+}
+
+/* prefill the forms with the actual saved configuration, passwords
+   included: the LAN is the trust boundary of this device */
+async function loadConf(){
+  try{
+    const j = await (await fetch('/api/conf')).json();
+    const oneLine = s => s && !/\n/.test(s) ? s : '';
+    if(oneLine(j.wifi_ssid))    $('ap-ssid').value = j.wifi_ssid;
+    if(oneLine(j.wifi_pass))    $('ap-pass').value = j.wifi_pass;
+    if(oneLine(j.wifi_channel)) $('ap-ch').value   = j.wifi_channel;
+    if(oneLine(j.sta_ssid))     $('sta-ssid').value = j.sta_ssid;
+    if(oneLine(j.sta_pass))     $('sta-pass').value = j.sta_pass;
+    $('apn').value = oneLine(j.apn);
+  }catch(e){ /* forms keep their placeholders */ }
+}
+
+async function run(body, errId){
+  if(busy) return;
+  setBusy(true);
+  showErr(errId, '');
+  $('job').textContent = 'starting…';
+  try{
+    const r = await fetch('/api/run', {
+      method:'POST',
+      headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body
+    });
+    if(r.status === 409){
+      showErr(errId, 'another net-ctl action is already running — wait for it to finish');
+      setBusy(false);
+      pollJob();            /* attach to the running job */
+      return;
+    }
+    if(!r.ok){
+      const j = await r.json().catch(()=>({}));
+      showErr(errId, j.error || ('error ' + r.status));
+      $('job').textContent = '— no action running —';
+      setBusy(false);
+      return;
+    }
+    pollJob();
+  }catch(e){
+    showErr(errId, 'network error: ' + e);
+    setBusy(false);
+  }
+}
+
+const enc = s => encodeURIComponent(s || '');
+
+async function pollJob(){
+  clearTimeout(pollTimer);
+  try{
+    const r = await fetch('/api/job');
+    const j = await r.json();
+    if(j.output) $('job').textContent = j.output;
+    if(j.running){
+      pollTimer = setTimeout(pollJob, 2000);
+    }else{
+      setBusy(false);
+      await loadStatus(true);
+      markCurrentMode($('status').textContent);
+    }
+  }catch(e){
+    pollTimer = setTimeout(pollJob, 3000);
+  }
+}
+
+document.querySelectorAll('#modes button').forEach(b =>
+  b.onclick = () => run('cmd=wifi&a1=' + enc(b.dataset.mode), 'err-wifi'));
+document.querySelectorAll('[data-usb]').forEach(b =>
+  b.onclick = () => run('cmd=usb&a1=' + enc(b.dataset.usb), 'err-usb'));
+document.querySelectorAll('[data-lte]').forEach(b =>
+  b.onclick = () => run('cmd=lte&a1=' + enc(b.dataset.lte), 'err-lte'));
+
+$('btn-setap').onclick = () => {
+  const ssid = $('ap-ssid').value.trim(), pass = $('ap-pass').value, ch = $('ap-ch').value.trim();
+  if(!ssid) return showErr('err-wifi', 'enter the access point SSID');
+  if(pass.length < 8)  return showErr('err-wifi', 'AP password must be at least 8 characters');
+  run('cmd=set-ap&a1=' + enc(ssid) + '&a2=' + enc(pass) + (ch ? '&a3=' + enc(ch) : ''), 'err-wifi');
+};
+$('btn-setsta').onclick = () => {
+  const ssid = $('sta-ssid').value.trim(), pass = $('sta-pass').value;
+  if(!ssid) return showErr('err-wifi', 'enter the home network SSID');
+  if(pass.length < 8)  return showErr('err-wifi', 'password must be at least 8 characters (WPA2)');
+  run('cmd=set-sta&a1=' + enc(ssid) + '&a2=' + enc(pass), 'err-wifi');
+};
+$('btn-apn').onclick = () => {
+  const apn = $('apn').value.trim();
+  if(apn && /\s/.test(apn)) return showErr('err-lte', 'the APN must not contain spaces');
+  run('cmd=set-apn&a1=' + (apn ? enc(apn) : 'auto'), 'err-lte');
+};
+$('btn-repair').onclick = () => run('cmd=repair', 'err-wifi');
+$('btn-refresh').onclick = () => loadStatus();
+
+setInterval(() => { if(!busy && $('auto').checked) loadStatus(true); }, 15000);
+loadStatus();
+loadConf();
+</script>
+</body>
+</html>

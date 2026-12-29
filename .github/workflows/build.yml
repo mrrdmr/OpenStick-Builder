@@ -13,6 +13,11 @@ on:
         type: string
         required: false
         default: 'latest'
+      net_web:
+        description: 'Build and install net-web (the web UI for net-ctl.sh, LAN bridge only)'
+        type: boolean
+        required: false
+        default: true
 
 jobs:
   build:
@@ -56,6 +61,10 @@ jobs:
 
       - name: Build ssreqd (QMI SSREQ server for the modem)
         run: sudo sh -e scripts/build_ssreqd.sh
+
+      - name: Build net-web (web UI for net-ctl.sh)
+        if: inputs.net_web
+        run: sudo sh -e scripts/build_net_web.sh
 
       - name: Create images
         run: sudo sh -e scripts/build_images.sh

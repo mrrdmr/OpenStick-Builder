@@ -2,14 +2,16 @@
 # Build everything locally, in the same order as .github/workflows/build.yml:
 #   deps -> hyp/aboot -> firmware -> rootfs (setup.sh runs inside debootstrap)
 #   -> patched ModemManager -> Venus/WCNSS firmware -> AmneziaWG tools
-#   -> gadget-tools -> images (files/, debs/, out/).
+#   -> gadget-tools -> net-web -> images (files/, debs/, out/).
 #
 # Environment:
 #   AWG_TOOLS=0        skip building the AmneziaWG tools (as the workflow's
 #                      awg_tools=false input)
 #   AWGT_VERSION=tag   amneziawg-tools release tag, "latest" or empty = newest
+#   NET_WEB=0          skip building the net-web web UI (as the workflow net_web=false input)
 AWG_TOOLS=${AWG_TOOLS:-1}
 AWGT_VERSION=${AWGT_VERSION:-latest}
+NET_WEB=${NET_WEB:-1}
 export AWGT_VERSION
 
 printf 'Install dependencies\n\n'
@@ -43,6 +45,12 @@ scripts/build_gt.sh
 
 printf '\nBuild ssreqd (QMI SSREQ server)\n\n'
 scripts/build_ssreqd.sh
+
+# net-web is optional (NET_WEB=0 skips it, like the workflow net_web input)
+if [ "$NET_WEB" = 1 ]; then
+    printf '\nBuild net-web (web UI for net-ctl.sh)\n\n'
+    scripts/build_net_web.sh
+fi
 
 printf '\nCreate images\n\n'
 scripts/build_images.sh
