@@ -388,8 +388,8 @@ table inet xray {
 		ip daddr @proxy_servers return
 		ip daddr @ru return
 		udp dport 443 reject
-		meta l4proto tcp meta mark set 0x1
-		meta l4proto udp meta mark set 0x1
+		tcp dport { 80, 443, 2197, 5222, 5223, 5228, 5229, 5230, 3478, 8080, 8443, 45395 } meta mark set 0x1
+		udp dport { 5222, 5223, 3478, 45395 } meta mark set 0x1
 	}
 
 	chain tproxy_in {
