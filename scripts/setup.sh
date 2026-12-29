@@ -268,7 +268,6 @@ net-ctl.sh - Wi-Fi, USB & LTE control
   wifi <ap|sta|ap+sta|off>   (ap/ap+sta: access point via hostapd, bridged)
   set-ap <ssid> <pass> [ch]
   set-sta <ssid> <pass> [bssid]
-                             ([bssid] pins the station to one AP; omit or - = any)
   usb <lan|wan>
   lte <on|off>
   set-apn [apn|auto]
@@ -278,11 +277,6 @@ net-ctl.sh - Wi-Fi, USB & LTE control
 
 The LAN is the bridge br0 (192.168.5.1/24): usb0 and the AP are its ports, so
 USB and Wi-Fi clients get addresses from the same DHCP server.
-
-set-sta accepts an optional BSSID (aa:bb:cc:dd:ee:ff) to pin the station to
-one access point - useful when several APs share the same SSID. Omitted or
-dash (-) means any: NetworkManager picks the strongest AP (same as
-STA_BSSID=<bssid> or STA_BSSID= in /etc/net-ctl.conf).
 HELP
 }
 
