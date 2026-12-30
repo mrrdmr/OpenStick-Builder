@@ -9,7 +9,8 @@
 #          (as root on the stick)
 #
 # What it does:
-#   1. installs Xray-core v26.12.22 (sha256 verified) to /usr/local/bin/xray
+#   1. installs the latest Xray-core release (or XRAY_VERSION=vX.Y.Z; sha256
+#      verified against the release .dgst) to /usr/local/bin/xray
 #      and geoip.dat/geosite.dat to /usr/local/share/xray
 #   2. downloads zkeen lists: zkeen.dat, zkeenip.dat and plain 'ru' CIDR list
 #      (https://github.com/jameszeroX/zkeen-domains, .../zkeen-ip)
@@ -43,9 +44,10 @@
 set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-XRAY_VERSION="v26.12.22"
-XRAY_SHA256="8285bb6947cd549abdee391ec022860bdf1230a410b4fc57bd2ecbedbe9c4bd6"
-XRAY_URL="https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/Xray-linux-arm64-v8a.zip"
+# Xray-core release: "latest" (resolved through the GitHub API) or a pinned
+# tag, e.g. XRAY_VERSION=v26.12.22 sh install.sh
+XRAY_VERSION="${XRAY_VERSION:-latest}"
+XRAY_ASSET="Xray-linux-arm64-v8a.zip"
 ZKEEN_DAT_URL="https://github.com/jameszeroX/zkeen-domains/releases/latest/download/zkeen.dat"
 ZKEENIP_DAT_URL="https://github.com/jameszeroX/zkeen-ip/releases/latest/download/zkeenip.dat"
 ZKEEN_RU_URL="https://github.com/jameszeroX/zkeen-ip/releases/latest/download/ru"
@@ -195,8 +197,21 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
 # --- 4. Xray-core ----------------------------------------------------------
+if [ "$XRAY_VERSION" = "latest" ]; then
+	log "resolving latest Xray release"
+	wget -q -O "$TMP/xray-release.json" "https://api.github.com/repos/XTLS/Xray-core/releases/latest" 		|| die "cannot fetch Xray release info from GitHub API"
+	XRAY_VERSION="$(awk -F'"' '/"tag_name"/{print $4; exit}' "$TMP/xray-release.json")"
+fi
+case "$XRAY_VERSION" in
+	v[0-9]*.[0-9]*) ;;
+	*) die "cannot resolve Xray version (got: '$XRAY_VERSION')" ;;
+esac
+XRAY_URL="https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/${XRAY_ASSET}"
 log "downloading Xray ${XRAY_VERSION}"
 wget -q -O "$TMP/xray.zip" "$XRAY_URL"
+wget -q -O "$TMP/xray.zip.dgst" "${XRAY_URL}.dgst" || die "cannot download Xray checksum (.dgst)"
+	XRAY_SHA256="$(sed -n 's/^SHA2-256=[[:space:]]*//p' "$TMP/xray.zip.dgst" | head -1 | cut -c1-64)"
+[ -n "$XRAY_SHA256" ] || die "no SHA2-256 line in Xray .dgst"
 echo "${XRAY_SHA256}  $TMP/xray.zip" | sha256sum -c - >/dev/null || die "Xray zip sha256 mismatch"
 unzip -q -o "$TMP/xray.zip" -d "$TMP/xray"
 install -m 0755 "$TMP/xray/xray" /usr/local/bin/xray
